@@ -131,6 +131,7 @@ const App: Component = () => {
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('ALL');
   const [sortDirection, setSortDirection] = createSignal<SortDirection>('newest');
   const [searchTerm, setSearchTerm] = createSignal('');
+  const [refreshStatus, setRefreshStatus] = createSignal('');
   const [deactivatingCardId, setDeactivatingCardId] = createSignal<string | null>(null);
 
   let buttonRef: HTMLButtonElement | undefined;
@@ -139,6 +140,9 @@ const App: Component = () => {
   let startPosition: Position | undefined;
   let dashboardDragStart: Position | undefined;
   let dashboardStartPosition: Position | undefined;
+  let pendingButtonPosition: Position | undefined;
+  let pendingDashboardPosition: Position | undefined;
+  let animationFrameId = 0;
   let dragDistance = 0;
   let suppressNextClick = false;
 
@@ -175,6 +179,22 @@ const App: Component = () => {
       );
   });
 
+  const buttonStyle = createMemo(() => ({
+    cursor: isDragging() ? 'grabbing' : 'grab',
+    left: '0px',
+    top: '0px',
+    transform: `translate3d(${position().x}px, ${position().y}px, 0)`,
+    'will-change': 'transform',
+  }));
+
+  const dashboardStyle = createMemo(() => ({
+    height: `${getDashboardSize().height}px`,
+    left: '0px',
+    top: '0px',
+    transform: `translate3d(${dashboardPosition().x}px, ${dashboardPosition().y}px, 0)`,
+    'will-change': 'transform',
+  }));
+
   const savePosition = (nextPosition: Position) => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(nextPosition));
   };
@@ -208,15 +228,45 @@ const App: Component = () => {
     };
   };
 
+  const scheduleDragFrame = () => {
+    if (animationFrameId) return;
+
+    animationFrameId = window.requestAnimationFrame(() => {
+      animationFrameId = 0;
+
+      if (pendingButtonPosition && buttonRef) {
+        buttonRef.style.transform = `translate3d(${pendingButtonPosition.x}px, ${pendingButtonPosition.y}px, 0)`;
+      }
+
+      if (pendingDashboardPosition && dashboardRef) {
+        dashboardRef.style.transform = `translate3d(${pendingDashboardPosition.x}px, ${pendingDashboardPosition.y}px, 0)`;
+      }
+    });
+  };
+
   const loadCards = async () => {
     setIsLoading(true);
     setError(null);
+    setRefreshStatus('Refreshing virtual cards…');
 
     try {
-      const result = await fetchAllVirtualCards();
+      const result = await fetchAllVirtualCards((progress) => {
+        setRefreshStatus(
+          `Fetched ${progress.cardsFetched} cards from ${progress.pagesFetched} API call${
+            progress.pagesFetched === 1 ? '' : 's'
+          }…`,
+        );
+      });
+
       setCards(result.cards);
       setPagesFetched(result.pagesFetched);
+      setRefreshStatus(
+        `Updated ${result.cards.length} cards from ${result.pagesFetched} API call${
+          result.pagesFetched === 1 ? '' : 's'
+        }.`,
+      );
     } catch (loadError) {
+      setRefreshStatus('Refresh failed.');
       setError(loadError instanceof Error ? loadError.message : 'Unable to load cards');
     } finally {
       setIsLoading(false);
@@ -242,6 +292,8 @@ const App: Component = () => {
         y: startPosition.y + deltaY,
       });
 
+      pendingButtonPosition = nextPosition;
+      scheduleDragFrame();
       setPosition(nextPosition);
       return;
     }
@@ -252,6 +304,8 @@ const App: Component = () => {
         y: dashboardStartPosition.y + event.clientY - dashboardDragStart.y,
       });
 
+      pendingDashboardPosition = nextPosition;
+      scheduleDragFrame();
       setDashboardPosition(nextPosition);
     }
   };
@@ -263,6 +317,7 @@ const App: Component = () => {
       setIsDragging(false);
       dragStart = undefined;
       startPosition = undefined;
+      pendingButtonPosition = undefined;
     }
 
     if (dashboardDragStart) {
@@ -270,6 +325,7 @@ const App: Component = () => {
       setIsDashboardDragging(false);
       dashboardDragStart = undefined;
       dashboardStartPosition = undefined;
+      pendingDashboardPosition = undefined;
     }
   };
 
@@ -325,11 +381,14 @@ const App: Component = () => {
 
     setDeactivatingCardId(card.id);
     setError(null);
+    setRefreshStatus(`Deactivating card ending in ${card.last4}…`);
 
     try {
       await deactivateVirtualCard(card);
+      setRefreshStatus(`Card ending in ${card.last4} deactivated. Refreshing list…`);
       await loadCards();
     } catch (deactivateError) {
+      setRefreshStatus('Deactivate failed.');
       setError(
         deactivateError instanceof Error
           ? deactivateError.message
@@ -354,6 +413,10 @@ const App: Component = () => {
   });
 
   onCleanup(() => {
+    if (animationFrameId) {
+      window.cancelAnimationFrame(animationFrameId);
+    }
+
     window.removeEventListener('pointermove', handlePointerMove);
     window.removeEventListener('pointerup', endDrag);
     window.removeEventListener('resize', handleResize);
@@ -366,12 +429,8 @@ const App: Component = () => {
         ref={buttonRef}
         type="button"
         aria-label="Open Citi Virtual Card Helper"
-        class="fixed pointer-events-auto touch-none active:scale-95"
-        style={{
-          left: `${position().x}px`,
-          top: `${position().y}px`,
-          cursor: isDragging() ? 'grabbing' : 'grab',
-        }}
+        class="fixed pointer-events-auto touch-none active:scale-95 transition-none"
+        style={buttonStyle()}
         onPointerDown={startDrag}
         onClick={handleClick}
       >
@@ -381,12 +440,8 @@ const App: Component = () => {
       <Show when={isDashboardOpen()}>
         <section
           ref={dashboardRef}
-          class="pointer-events-auto fixed z-50 flex w-[min(760px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-950 shadow-2xl"
-          style={{
-            height: `${getDashboardSize().height}px`,
-            left: `${dashboardPosition().x}px`,
-            top: `${dashboardPosition().y}px`,
-          }}
+          class="pointer-events-auto fixed z-50 flex w-[min(760px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-950 shadow-2xl transition-none"
+          style={dashboardStyle()}
         >
           <header class="border-b border-slate-200 bg-slate-950 px-5 py-4 text-white">
             <div
@@ -509,8 +564,13 @@ const App: Component = () => {
               </div>
 
               <div class="flex items-center gap-2">
-                <p class="text-sm text-slate-500">
-                  Showing {filteredCards().length} of {cards().length}
+                <p class="text-sm text-slate-500" aria-live="polite">
+                  <Show
+                    when={refreshStatus()}
+                    fallback={<>Showing {filteredCards().length} of {cards().length}</>}
+                  >
+                    {refreshStatus()}
+                  </Show>
                 </p>
                 <Button
                   type="button"
@@ -592,7 +652,7 @@ const App: Component = () => {
                           variant="outline"
                           size="sm"
                           class="h-8 border-red-200 bg-white px-2 text-xs text-red-600 hover:bg-red-50 hover:text-red-700"
-                          disabled={deactivatingCardId() === card.id || isLoading()}
+                          disabled={deactivatingCardId() === card.id}
                           onClick={() => void handleDeactivateCard(card)}
                         >
                           {deactivatingCardId() === card.id ? 'Deactivating…' : 'Deactivate'}

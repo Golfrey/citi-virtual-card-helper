@@ -44,6 +44,11 @@ export type FetchVirtualCardsResult = {
   pagesFetched: number;
 };
 
+export type FetchVirtualCardsProgress = {
+  cardsFetched: number;
+  pagesFetched: number;
+};
+
 const VIRTUAL_ACCOUNTS_PATH =
   '/gcgapi/prod/public/v1/digital/van/customers/virtualAccounts';
 const DEACTIVATE_PATH = '/gcgapi/prod/public/v1/digital/van/customers/deactivate';
@@ -106,7 +111,9 @@ function toSafeVirtualCard(card: CitiVirtualCard): SafeVirtualCard {
   };
 }
 
-export async function fetchAllVirtualCards(): Promise<FetchVirtualCardsResult> {
+export async function fetchAllVirtualCards(
+  onProgress?: (progress: FetchVirtualCardsProgress) => void,
+): Promise<FetchVirtualCardsResult> {
   const headers = getCitiHeaders();
   const cards: SafeVirtualCard[] = [];
   let pagesFetched = 0;
@@ -127,6 +134,7 @@ export async function fetchAllVirtualCards(): Promise<FetchVirtualCardsResult> {
 
     const data = (await response.json()) as VirtualAccountsResponse;
     cards.push(...(data.virtualCardList ?? []).map(toSafeVirtualCard));
+    onProgress?.({ cardsFetched: cards.length, pagesFetched });
 
     if (data.moreVirtualCardNumberFlag && data.nextVirtualCardSequenceNumber) {
       nextUrl = `${VIRTUAL_ACCOUNTS_PATH}?moreVirtualCardNumberFlag=true&nextVirtualCardSequenceNumber=${encodeURIComponent(

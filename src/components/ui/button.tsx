@@ -1,3 +1,4 @@
+import { createMemo, splitProps } from 'solid-js';
 import type { JSX } from 'solid-js';
 
 import { cn } from '@/lib/utils';
@@ -26,17 +27,15 @@ const sizeClasses: Record<ButtonSize, string> = {
 };
 
 export function Button(props: ButtonProps) {
-  const { variant = 'default', size = 'default', class: className, ...rest } = props;
-
-  return (
-    <button
-      class={cn(
-        'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] cursor-pointer select-none',
-        variantClasses[variant],
-        sizeClasses[size],
-        className,
-      )}
-      {...rest}
-    />
+  const [local, rest] = splitProps(props, ['variant', 'size', 'class']);
+  const classes = createMemo(() =>
+    cn(
+      'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] cursor-pointer select-none',
+      variantClasses[local.variant ?? 'default'],
+      sizeClasses[local.size ?? 'default'],
+      local.class,
+    ),
   );
+
+  return <button class={classes()} {...rest} />;
 }

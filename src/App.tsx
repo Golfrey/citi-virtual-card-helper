@@ -2,8 +2,13 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-j
 import type { Component } from 'solid-js';
 
 import { Button } from '@/components/ui/button';
-import { deactivateVirtualCard, fetchAllVirtualCards } from '@/citiVanApi';
-import type { SafeVirtualCard } from '@/citiVanApi';
+import {
+  deactivateVirtualCard,
+  fetchAllVirtualCards,
+  fetchVirtualCardDetails,
+} from '@/citiVanApi';
+import type { SafeVirtualCard, VirtualCardDetails } from '@/citiVanApi';
+import { getCachedVirtualCards, saveCachedVirtualCards } from '@/cardStorage';
 
 type Position = {
   x: number;
@@ -126,13 +131,17 @@ const App: Component = () => {
   const [cards, setCards] = createSignal<SafeVirtualCard[]>([]);
   const [isLoading, setIsLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  const [pagesFetched, setPagesFetched] = createSignal(0);
+  const [cacheSavedAt, setCacheSavedAt] = createSignal<number | null>(null);
   const [parentFilter, setParentFilter] = createSignal('ALL');
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('ALL');
   const [sortDirection, setSortDirection] = createSignal<SortDirection>('newest');
   const [searchTerm, setSearchTerm] = createSignal('');
   const [refreshStatus, setRefreshStatus] = createSignal('');
   const [deactivatingCardId, setDeactivatingCardId] = createSignal<string | null>(null);
+  const [loadingDetailsCardId, setLoadingDetailsCardId] = createSignal<string | null>(null);
+  const [cardDetailsById, setCardDetailsById] = createSignal(
+    new Map<string, VirtualCardDetails>(),
+  );
 
   let buttonRef: HTMLButtonElement | undefined;
   let dashboardRef: HTMLElement | undefined;
@@ -146,13 +155,6 @@ const App: Component = () => {
   let dragDistance = 0;
   let suppressNextClick = false;
 
-  const activeCount = createMemo(
-    () => cards().filter((card) => card.status === 'ACTIVATED').length,
-  );
-  const deactivatedCount = createMemo(
-    () => cards().filter((card) => card.status === 'DEACTIVATED').length,
-  );
-
   const parentCards = createMemo(() => {
     const parentCardMap = new Map<string, string>();
 
@@ -165,13 +167,27 @@ const App: Component = () => {
     );
   });
 
-  const filteredCards = createMemo(() => {
+  const selectionCards = createMemo(() => {
     const query = searchTerm().trim().toLowerCase();
 
     return cards()
       .filter((card) => parentFilter() === 'ALL' || card.parentCardId === parentFilter())
+      .filter((card) => !query || getCardSearchText(card).includes(query));
+  });
+
+  const selectionCounts = createMemo(() => {
+    const selectedCards = selectionCards();
+
+    return {
+      active: selectedCards.filter((card) => card.status === 'ACTIVATED').length,
+      all: selectedCards.length,
+      inactive: selectedCards.filter((card) => card.status === 'DEACTIVATED').length,
+    };
+  });
+
+  const filteredCards = createMemo(() => {
+    return selectionCards()
       .filter((card) => statusFilter() === 'ALL' || card.status === statusFilter())
-      .filter((card) => !query || getCardSearchText(card).includes(query))
       .sort((a, b) =>
         sortDirection() === 'newest'
           ? b.createdAtMs - a.createdAtMs
@@ -194,6 +210,18 @@ const App: Component = () => {
     transform: `translate3d(${dashboardPosition().x}px, ${dashboardPosition().y}px, 0)`,
     'will-change': 'transform',
   }));
+
+  const cacheStatus = createMemo(() => {
+    const savedAt = cacheSavedAt();
+    if (!savedAt) return cards().length ? 'Loaded from this session.' : 'No cached cards yet.';
+
+    return `Cached ${cards().length} cards at ${new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      month: 'short',
+      day: 'numeric',
+    }).format(new Date(savedAt))}.`;
+  });
 
   const savePosition = (nextPosition: Position) => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(nextPosition));
@@ -257,9 +285,16 @@ const App: Component = () => {
           }…`,
         );
       });
+      const savedAt = Date.now();
 
       setCards(result.cards);
-      setPagesFetched(result.pagesFetched);
+      setCacheSavedAt(savedAt);
+      setCardDetailsById(new Map());
+      await saveCachedVirtualCards({
+        cards: result.cards,
+        pagesFetched: result.pagesFetched,
+        savedAt,
+      });
       setRefreshStatus(
         `Updated ${result.cards.length} cards from ${result.pagesFetched} API call${
           result.pagesFetched === 1 ? '' : 's'
@@ -273,11 +308,25 @@ const App: Component = () => {
     }
   };
 
+  const loadCachedCards = async () => {
+    setError(null);
+    const cached = await getCachedVirtualCards();
+
+    if (cached) {
+      setCards(cached.cards);
+      setCacheSavedAt(cached.savedAt);
+      setRefreshStatus('Loaded cached cards. Use Refresh to fetch latest data.');
+      return;
+    }
+
+    setRefreshStatus('No cache found. Click Refresh to fetch virtual cards.');
+  };
+
   const openDashboard = () => {
     setIsDashboardOpen(true);
 
     if (!cards().length && !isLoading()) {
-      void loadCards();
+      void loadCachedCards();
     }
   };
 
@@ -399,6 +448,29 @@ const App: Component = () => {
     }
   };
 
+  const handleFetchCardDetails = async (card: SafeVirtualCard) => {
+    setLoadingDetailsCardId(card.id);
+    setError(null);
+    setRefreshStatus(`Fetching details for card ending in ${card.last4}…`);
+
+    try {
+      const details = await fetchVirtualCardDetails(card);
+      setCardDetailsById((currentDetails) => {
+        const nextDetails = new Map(currentDetails);
+        nextDetails.set(card.id, details);
+        return nextDetails;
+      });
+      setRefreshStatus(`Fetched details for card ending in ${card.last4}.`);
+    } catch (detailsError) {
+      setRefreshStatus('Card detail fetch failed.');
+      setError(
+        detailsError instanceof Error ? detailsError.message : 'Unable to fetch card details',
+      );
+    } finally {
+      setLoadingDetailsCardId(null);
+    }
+  };
+
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
       setIsDashboardOpen(false);
@@ -456,9 +528,7 @@ const App: Component = () => {
                 <h2 class="mt-1 text-2xl font-semibold tracking-tight">
                   Virtual cards
                 </h2>
-                <p class="mt-1 text-sm text-slate-300">
-                  Full card numbers and CVVs are never stored or rendered here.
-                </p>
+                <p class="mt-1 text-sm text-slate-300">{cacheStatus()}</p>
               </div>
               <Button
                 type="button"
@@ -472,24 +542,6 @@ const App: Component = () => {
               </Button>
             </div>
 
-            <div class="mt-4 grid grid-cols-4 gap-2 text-sm">
-              <div class="rounded-xl bg-white/10 p-3">
-                <p class="text-xs text-slate-300">Total</p>
-                <p class="text-xl font-semibold">{cards().length}</p>
-              </div>
-              <div class="rounded-xl bg-emerald-400/15 p-3">
-                <p class="text-xs text-emerald-100">Active</p>
-                <p class="text-xl font-semibold">{activeCount()}</p>
-              </div>
-              <div class="rounded-xl bg-rose-400/15 p-3">
-                <p class="text-xs text-rose-100">Inactive</p>
-                <p class="text-xl font-semibold">{deactivatedCount()}</p>
-              </div>
-              <div class="rounded-xl bg-white/10 p-3">
-                <p class="text-xs text-slate-300">Calls</p>
-                <p class="text-xl font-semibold">{pagesFetched() || '—'}</p>
-              </div>
-            </div>
           </header>
 
           <div class="border-b border-slate-200 bg-slate-50 p-4">
@@ -542,22 +594,31 @@ const App: Component = () => {
               <div class="inline-flex rounded-md border border-slate-300 bg-white p-1 text-sm">
                 <For
                   each={[
-                    ['ALL', 'All'],
-                    ['ACTIVATED', 'Active'],
-                    ['DEACTIVATED', 'Inactive'],
+                    ['ALL', 'All', selectionCounts().all],
+                    ['ACTIVATED', 'Active', selectionCounts().active],
+                    ['DEACTIVATED', 'Inactive', selectionCounts().inactive],
                   ] as const}
                 >
-                  {([value, label]) => (
+                  {([value, label, count]) => (
                     <button
                       type="button"
-                      class={`rounded px-3 py-1.5 transition ${
+                      class={`flex items-center gap-2 rounded px-3 py-1.5 transition ${
                         statusFilter() === value
                           ? 'bg-slate-950 text-white'
                           : 'text-slate-600 hover:bg-slate-100'
                       }`}
                       onClick={() => setStatusFilter(value)}
                     >
-                      {label}
+                      <span>{label}</span>
+                      <span
+                        class={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                          statusFilter() === value
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {count}
+                      </span>
                     </button>
                   )}
                 </For>
@@ -636,27 +697,67 @@ const App: Component = () => {
                       </div>
                       <p class="mt-0.5 truncate text-xs text-slate-500">{card.parentCardName}</p>
                       <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
-                        <span class="font-mono">•••• •••• •••• {card.last4}</span>
-                        <span>CVV •••</span>
+                        <Show
+                          when={cardDetailsById().get(card.id)}
+                          keyed
+                          fallback={<span class="font-mono">•••• •••• •••• {card.last4}</span>}
+                        >
+                          {(details) => <span class="font-mono">{details.cardNumber}</span>}
+                        </Show>
+                        <Show
+                          when={cardDetailsById().get(card.id)}
+                          keyed
+                          fallback={<span>CVV •••</span>}
+                        >
+                          {(details) => <span>CVV {details.cvv}</span>}
+                        </Show>
                         <span>Limit {formatLimit(card.dailyLimit)}</span>
-                        <span>Exp {card.expiry}</span>
+                        <Show
+                          when={cardDetailsById().get(card.id)}
+                          keyed
+                          fallback={<span>Exp {card.expiry}</span>}
+                        >
+                          {(details) => <span>Exp {details.expiry}</span>}
+                        </Show>
                         <span>Created {formatDate(card.createdAtMs)}</span>
                       </div>
                     </div>
 
-                    <div class="flex flex-col items-end gap-2 text-right text-xs text-slate-400">
+                    <div class="flex min-w-36 flex-col items-end gap-2 text-right text-xs text-slate-400">
                       <span>v{card.vanVersion || '—'}</span>
                       <Show when={card.status === 'ACTIVATED'}>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          class="h-8 border-red-200 bg-white px-2 text-xs text-red-600 hover:bg-red-50 hover:text-red-700"
-                          disabled={deactivatingCardId() === card.id}
-                          onClick={() => void handleDeactivateCard(card)}
-                        >
-                          {deactivatingCardId() === card.id ? 'Deactivating…' : 'Deactivate'}
-                        </Button>
+                        <div class="flex flex-col items-stretch gap-1.5">
+                          <Button
+                            type="button"
+                            variant={cardDetailsById().has(card.id) ? 'secondary' : 'default'}
+                            size="sm"
+                            class={
+                              cardDetailsById().has(card.id)
+                                ? 'h-8 justify-start bg-cyan-50 px-2 text-xs text-cyan-700 hover:bg-cyan-100'
+                                : 'h-8 justify-start bg-cyan-600 px-2 text-xs text-white hover:bg-cyan-700'
+                            }
+                            disabled={loadingDetailsCardId() === card.id}
+                            onClick={() => void handleFetchCardDetails(card)}
+                          >
+                            <span aria-hidden="true">👁</span>
+                            {loadingDetailsCardId() === card.id
+                              ? 'Fetching…'
+                              : cardDetailsById().has(card.id)
+                                ? 'Refresh details'
+                                : 'Show number/CVV'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            class="h-8 justify-start border-red-300 bg-red-50 px-2 text-xs font-semibold text-red-700 hover:bg-red-100 hover:text-red-800"
+                            disabled={deactivatingCardId() === card.id}
+                            onClick={() => void handleDeactivateCard(card)}
+                          >
+                            <span aria-hidden="true">✕</span>
+                            {deactivatingCardId() === card.id ? 'Deactivating…' : 'Deactivate card'}
+                          </Button>
+                        </div>
                       </Show>
                     </div>
                   </article>

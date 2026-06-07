@@ -1,3 +1,7 @@
+import CryptoJS from 'crypto-js';
+import { JSEncrypt } from 'jsencrypt';
+import { KEYUTIL, b64tohex, hextob64 } from 'jsrsasign';
+
 export type CitiVirtualCardStatus = 'ACTIVATED' | 'DEACTIVATED' | string;
 
 export type CitiVirtualCard = {
@@ -39,6 +43,13 @@ export type SafeVirtualCard = {
   parentCardArtUrl: string | null;
 };
 
+export type VirtualCardDetails = {
+  cardNumber: string;
+  cvv: string;
+  expiry: string;
+  id: string;
+};
+
 export type FetchVirtualCardsResult = {
   cards: SafeVirtualCard[];
   pagesFetched: number;
@@ -52,6 +63,36 @@ export type FetchVirtualCardsProgress = {
 const VIRTUAL_ACCOUNTS_PATH =
   '/gcgapi/prod/public/v1/digital/van/customers/virtualAccounts';
 const DEACTIVATE_PATH = '/gcgapi/prod/public/v1/digital/van/customers/deactivate';
+const DETAILS_PATH = '/gcgapi/prod/public/v1/digital/van/customers/virtualAccountDetails';
+const E2E_KEY_PATH = '/gcgapi/prod/public/v1/security/e2e/key';
+const E2E_FIELD_TYPE = 'b';
+const E2E_OFFSET_HOURS = -5;
+const E2E_BUFFER_SECONDS = -30;
+
+type E2EKeyResponse = {
+  exponent: string;
+  modulus: string;
+};
+
+type E2ESession = {
+  clientRandom: string;
+  encryptionKey: string;
+  eventId: string;
+  expiry: Date;
+  hmacKey: string;
+  iv: string;
+  serverRandom: string;
+};
+
+type VirtualCardDetailsResponse = {
+  cardExpiryDate?: string;
+  cardStatus?: CitiVirtualCardStatus;
+  cvvNumber?: string;
+  uuid: string;
+  virtualCardNumber?: string;
+};
+
+let e2eSession: E2ESession | null = null;
 
 function readCookieMap() {
   return Object.fromEntries(
@@ -90,6 +131,225 @@ function parseEpochMs(value: string | null | undefined) {
 
   const timestamp = Number(value);
   return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function getCentralTime() {
+  const now = new Date();
+  const utcTime = now.getTime() + now.getTimezoneOffset() * 60_000;
+  return new Date(utcTime + E2E_OFFSET_HOURS * 60 * 60_000);
+}
+
+function randomHex(bytes: number) {
+  const buffer = new Uint8Array(bytes);
+  crypto.getRandomValues(buffer);
+  return Array.from(buffer, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function hmacSha256Hex(payloadHex: string, keyHex: string) {
+  return CryptoJS.HmacSHA256(
+    CryptoJS.enc.Hex.parse(payloadHex),
+    CryptoJS.enc.Hex.parse(keyHex),
+  ).toString(CryptoJS.enc.Hex);
+}
+
+function aesEncryptHex(message: string, keyHex: string, ivHex: string) {
+  return CryptoJS.AES.encrypt(message, CryptoJS.enc.Hex.parse(keyHex), {
+    iv: CryptoJS.enc.Hex.parse(ivHex),
+  }).ciphertext.toString(CryptoJS.enc.Hex);
+}
+
+function aesDecryptUtf8(ciphertextHex: string, keyHex: string, ivHex: string) {
+  return CryptoJS.AES.decrypt(
+    { ciphertext: CryptoJS.enc.Hex.parse(ciphertextHex) } as CryptoJS.lib.CipherParams,
+    CryptoJS.enc.Hex.parse(keyHex),
+    { iv: CryptoJS.enc.Hex.parse(ivHex) },
+  ).toString(CryptoJS.enc.Utf8);
+}
+
+function generateE2EKeys() {
+  const premasterSecret = randomHex(128);
+  const part1 = premasterSecret.substring(0, 64);
+  const part2 = premasterSecret.substring(64, 128);
+  const part3 = premasterSecret.substring(128, 192);
+  const part4 = premasterSecret.substring(192, 256);
+
+  return {
+    clientRandom: randomHex(16),
+    encryptionKey: hmacSha256Hex(part2, part1),
+    hmacKey: hmacSha256Hex(part4, part1),
+    iv: hmacSha256Hex(part3, part1).substring(0, 32),
+  };
+}
+
+function generateCheckDigit(keyHex: string, ivHex: string) {
+  const padded = ' '.padEnd(17, ' ');
+  return aesEncryptHex(padded, keyHex, ivHex).substring(0, 6);
+}
+
+function decryptE2EValue(value: string, session: E2ESession) {
+  const [ciphertextBase64, hmacBase64] = value.split('.');
+  if (!ciphertextBase64 || !hmacBase64) {
+    throw new Error('Citi returned malformed encrypted card details');
+  }
+
+  const ciphertextHex = b64tohex(ciphertextBase64);
+  const responseHmacHex = b64tohex(hmacBase64);
+  const expectedHmacHex = hmacSha256Hex(ciphertextHex, session.hmacKey);
+
+  if (responseHmacHex !== expectedHmacHex) {
+    throw new Error('Citi encrypted card detail HMAC validation failed');
+  }
+
+  const decrypted = aesDecryptUtf8(ciphertextHex, session.encryptionKey, session.iv);
+  const responseClientRandom = decrypted.substring(0, 32);
+  const responseServerRandom = decrypted.substring(32, 64);
+  const valueText = decrypted.substring(64);
+
+  if (
+    responseClientRandom !== session.clientRandom ||
+    responseServerRandom !== session.serverRandom
+  ) {
+    throw new Error('Citi encrypted card detail random validation failed');
+  }
+
+  return valueText;
+}
+
+function encryptE2EValue(value: string, session: E2ESession) {
+  const payload = `${session.clientRandom}${session.serverRandom}${E2E_FIELD_TYPE}${value}`;
+  const ciphertextHex = aesEncryptHex(payload, session.encryptionKey, session.iv);
+  const hmacHex = hmacSha256Hex(ciphertextHex, session.hmacKey);
+  return `${hextob64(ciphertextHex)}.${hextob64(hmacHex)}`;
+}
+
+function getEncryptedKeyPayload(publicKeyResponse: E2EKeyResponse, session: E2ESession) {
+  const publicKey = KEYUTIL.getKey({
+    e: publicKeyResponse.exponent,
+    n: publicKeyResponse.modulus,
+  });
+  const publicKeyPem = KEYUTIL.getPEM(publicKey);
+  const encryptor = new JSEncrypt();
+  encryptor.setPublicKey(publicKeyPem);
+
+  const encrypted = encryptor.encrypt(
+    `${session.encryptionKey}${session.iv}${session.hmacKey}`,
+  );
+
+  if (!encrypted) {
+    throw new Error('Unable to encrypt Citi E2E key payload');
+  }
+
+  return b64tohex(encrypted);
+}
+
+function refreshE2ESessionFromHeaders(response: Response, session: E2ESession) {
+  const eventId = response.headers.get('eventid');
+  const eventIdExpiryTime = response.headers.get('eventidexpirytime');
+
+  if (!eventId || !eventId.includes('.')) {
+    return;
+  }
+
+  session.eventId = eventId;
+
+  if (eventIdExpiryTime) {
+    try {
+      const decryptedSeconds = aesDecryptUtf8(
+        b64tohex(eventIdExpiryTime),
+        session.encryptionKey,
+        session.iv,
+      );
+      const seconds = Number.parseInt(decryptedSeconds || '1200', 10);
+      const expiry = getCentralTime();
+      expiry.setSeconds(seconds + E2E_BUFFER_SECONDS);
+      session.expiry = expiry;
+    } catch {
+      const fallback = getCentralTime();
+      fallback.setSeconds(1200 + E2E_BUFFER_SECONDS);
+      session.expiry = fallback;
+    }
+  }
+
+  const [serverRandomBase64, serverRandomHmacBase64] = eventId.split('.');
+  const serverRandomCiphertextHex = b64tohex(serverRandomBase64);
+  const serverRandomHmacHex = b64tohex(serverRandomHmacBase64);
+  const expectedHmacHex = hmacSha256Hex(serverRandomCiphertextHex, session.hmacKey);
+
+  if (serverRandomHmacHex !== expectedHmacHex) {
+    throw new Error('Citi E2E server random HMAC validation failed');
+  }
+
+  const serverRandomPayload = aesDecryptUtf8(
+    serverRandomCiphertextHex,
+    session.encryptionKey,
+    session.iv,
+  );
+
+  if (!serverRandomPayload) {
+    throw new Error('Unable to decrypt Citi E2E server random');
+  }
+
+  session.serverRandom = serverRandomPayload;
+}
+
+function hasValidE2ESession() {
+  return Boolean(e2eSession?.eventId && e2eSession.expiry > getCentralTime());
+}
+
+async function getE2ESession() {
+  if (e2eSession && hasValidE2ESession()) {
+    return e2eSession;
+  }
+
+  const keyResponse = await fetch(E2E_KEY_PATH, {
+    credentials: 'include',
+    headers: getCitiHeaders(),
+    method: 'GET',
+  });
+
+  if (!keyResponse.ok) {
+    throw new Error(`Citi E2E key request failed with ${keyResponse.status}`);
+  }
+
+  const keys = generateE2EKeys();
+  const session: E2ESession = {
+    ...keys,
+    eventId: '',
+    expiry: new Date(0),
+    serverRandom: '',
+  };
+  const publicKeyResponse = (await keyResponse.json()) as E2EKeyResponse;
+  const encryptedPayload = getEncryptedKeyPayload(publicKeyResponse, session);
+
+  const exchangeResponse = await fetch(E2E_KEY_PATH, {
+    body: JSON.stringify({
+      algorithm: 'AES',
+      encKeyCheckDigit: generateCheckDigit(session.encryptionKey, session.iv),
+      encryptedPayload,
+      hmacKeyCheckDigit: generateCheckDigit(session.hmacKey, session.iv),
+    }),
+    credentials: 'include',
+    headers: getCitiHeaders(),
+    method: 'POST',
+  });
+
+  if (!exchangeResponse.ok) {
+    throw new Error(`Citi E2E key exchange failed with ${exchangeResponse.status}`);
+  }
+
+  refreshE2ESessionFromHeaders(exchangeResponse, session);
+  e2eSession = session;
+  return session;
+}
+
+function formatDetailsExpiry(value: string | undefined) {
+  if (!value) return '—';
+  if (value.length === 4) return `${value.substring(2)}/${value.substring(0, 2)}`;
+  return value;
+}
+
+function formatCardNumber(value: string) {
+  return value.length <= 16 ? value.replace(/\d{4}?(?=.)/g, '$& ') : value;
 }
 
 function toSafeVirtualCard(card: CitiVirtualCard): SafeVirtualCard {
@@ -173,4 +433,50 @@ export async function deactivateVirtualCard(card: Pick<SafeVirtualCard, 'id' | '
   }
 
   return data;
+}
+
+export async function fetchVirtualCardDetails(
+  card: Pick<SafeVirtualCard, 'id' | 'parentCardId'>,
+): Promise<VirtualCardDetails> {
+  const session = await getE2ESession();
+  const encryptedKey = encryptE2EValue('testvan', session);
+  const response = await fetch(DETAILS_PATH, {
+    body: JSON.stringify({
+      accountId: card.parentCardId,
+      encryptedKey,
+      uuid: card.id,
+    }),
+    credentials: 'include',
+    headers: getCitiHeaders(),
+    method: 'POST',
+  });
+
+  if (!response.ok) {
+    if (response.status === 403) {
+      throw new Error('Citi requires MFA before showing this card detail. Reveal it once in Citi, then try again.');
+    }
+
+    throw new Error(`Citi card detail request failed with ${response.status}`);
+  }
+
+  const data = (await response.json()) as VirtualCardDetailsResponse;
+
+  if (!data.virtualCardNumber || !data.cvvNumber) {
+    throw new Error('Citi did not return card details');
+  }
+
+  const details = {
+    cardNumber: formatCardNumber(decryptE2EValue(data.virtualCardNumber, session)),
+    cvv: decryptE2EValue(data.cvvNumber, session),
+    expiry: formatDetailsExpiry(data.cardExpiryDate),
+    id: data.uuid,
+  };
+
+  try {
+    refreshE2ESessionFromHeaders(response, session);
+  } catch {
+    e2eSession = null;
+  }
+
+  return details;
 }

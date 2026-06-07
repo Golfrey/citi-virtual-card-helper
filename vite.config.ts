@@ -17,9 +17,14 @@ export default defineConfig({
     monkey({
       entry: 'src/index.tsx',
       userscript: {
+        name: 'Citi Virtual Card Helper',
         icon: 'https://vitejs.dev/logo.svg',
-        namespace: 'npm/vite-plugin-monkey',
+        namespace: 'https://github.com/Golfrey/citi-virtual-card-helper',
         match: ['https://online.citi.com/US/ag/dashboard/summary'],
+        downloadURL:
+          'https://github.com/Golfrey/citi-virtual-card-helper/releases/latest/download/citi-virtual-card-helper.user.js',
+        updateURL:
+          'https://github.com/Golfrey/citi-virtual-card-helper/releases/latest/download/citi-virtual-card-helper.user.js',
       },
     }),
   ],

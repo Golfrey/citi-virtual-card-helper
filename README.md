@@ -1,34 +1,116 @@
-## Usage
+# Citi Virtual Card Helper
 
-Those templates dependencies are maintained via [pnpm](https://pnpm.io) via `pnpm up -Lri`.
+A Tampermonkey/Violentmonkey userscript that adds a draggable virtual-card dashboard to the Citi account summary page.
 
-This is the reason you see a `pnpm-lock.yaml`. That being said, any package manager will work. This file can be safely be removed once you clone a template.
+The helper runs on:
 
-```bash
-$ npm install # or pnpm install or yarn install
+```text
+https://online.citi.com/US/ag/dashboard/summary
 ```
 
-### Learn more on the [Solid Website](https://solidjs.com) and come chat with us on our [Discord](https://discord.com/invite/solidjs)
+It is built with Solid, Vite, Tailwind v4, vite-plugin-monkey, and local shadcn-style UI components mounted inside a Shadow DOM.
 
-## Available Scripts
+## Features
 
-In the project directory, you can run:
+- Floating draggable **Virtual Cards** button
+- Draggable dashboard panel
+- Fetches all Citi virtual account number pages
+- Shows total, active, inactive, and API-call counts
+- Filter by parent/physical card
+- Filter by status:
+  - all
+  - active
+  - inactive
+- Sort by created date:
+  - newest first
+  - oldest first
+- Search by card name, parent card, last 4, expiry, created date, limit, or status
+- Deactivate active virtual cards from the dashboard with confirmation
+- Refresh progress/status updates while fetching pages
+- Shadow DOM style isolation to avoid Citi page CSS conflicts
 
-### `npm dev` or `npm start`
+## Security and privacy
 
-Runs the app in the development mode.<br>
-Open [http://localhost:3000](http://localhost:3000) to view it in the browser.
+This userscript runs on a logged-in banking page. Treat it carefully.
 
-The page will reload if you make edits.<br>
+The dashboard intentionally:
 
-### `npm run build`
+- does **not** persist full virtual card numbers
+- does **not** persist CVVs
+- renders only masked card numbers and last 4 digits
+- keeps fetched data in memory only
+- stores only UI positions in `localStorage`
 
-Builds the app for production to the `dist` folder.<br>
-It correctly bundles Solid in production mode and optimizes the build for the best performance.
+Do not add logging of raw Citi API responses. Those responses can include sensitive payment data.
 
-The build is minified and the filenames include the hashes.<br>
-Your app is ready to be deployed!
+## Install from GitHub release
 
-## Deployment
+1. Install a userscript manager:
+   - [Tampermonkey](https://www.tampermonkey.net/)
+   - [Violentmonkey](https://violentmonkey.github.io/)
+2. Open the latest userscript release asset:
 
-You can deploy the `dist` folder to any static host provider (netlify, surge, now, etc.)
+   ```text
+   https://github.com/Golfrey/citi-virtual-card-helper/releases/latest/download/citi-virtual-card-helper.user.js
+   ```
+
+3. Your userscript manager should prompt you to install or update the script.
+4. Visit Citi's account summary page:
+
+   ```text
+   https://online.citi.com/US/ag/dashboard/summary
+   ```
+
+5. Click the **Virtual Cards** button.
+
+## Development
+
+Install dependencies:
+
+```bash
+pnpm install
+```
+
+Run the dev server:
+
+```bash
+pnpm run dev
+```
+
+Build the userscript:
+
+```bash
+pnpm build
+```
+
+The built userscript is written to:
+
+```text
+dist/citi-virtual-card-helper.user.js
+```
+
+## Release
+
+Release builds are attached to GitHub releases as:
+
+```text
+citi-virtual-card-helper.user.js
+```
+
+The userscript metadata includes the GitHub release download/update URLs, so userscript managers can check for updates when the version changes.
+
+## Documentation
+
+Additional implementation notes:
+
+- [`DRAGGABLE.md`](./DRAGGABLE.md) — how dragging works
+- [`SHADCN_SHADOW_DOM.md`](./SHADCN_SHADOW_DOM.md) — how shadcn-style UI is isolated inside Shadow DOM
+
+## Tech stack
+
+- Solid
+- Vite
+- vite-plugin-monkey
+- Tailwind CSS v4
+- Local shadcn-style components
+- Shadow DOM

@@ -19,7 +19,7 @@ export default defineConfig({
       userscript: {
         icon: 'https://vitejs.dev/logo.svg',
         namespace: 'npm/vite-plugin-monkey',
-        match: ['https://*.citi.com/*', 'https://*.citibank.com/*'],
+        match: ['https://online.citi.com/US/ag/dashboard/summary'],
       },
     }),
   ],

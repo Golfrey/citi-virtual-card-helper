@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { For, Show, createMemo, createSignal } from 'solid-js';
 import type { Component } from 'solid-js';
 
 import { Button } from '@/components/ui/button';
@@ -10,49 +10,14 @@ import {
 import type { SafeVirtualCard, VirtualCardDetails } from '@/citiVanApi';
 import { getCachedVirtualCards, saveCachedVirtualCards } from '@/cardStorage';
 
-type Position = {
-  x: number;
-  y: number;
-};
+import { CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { useDraggable } from '@/hooks/useDraggable';
+import { cn } from '@/lib/utils';
 
 type SortDirection = 'newest' | 'oldest';
 type StatusFilter = 'ALL' | 'ACTIVATED' | 'DEACTIVATED';
 
-const STORAGE_KEY = 'citi-virtual-card-helper-position-v2';
-const DASHBOARD_STORAGE_KEY = 'citi-virtual-card-helper-dashboard-position';
-const BUTTON_WIDTH = 164;
-const BUTTON_HEIGHT = 40;
-const DASHBOARD_WIDTH = 760;
-const DASHBOARD_HEIGHT_OFFSET = 32;
-const EDGE_PADDING = 16;
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), max);
-}
-
-function getInitialPosition(): Position {
-  const fallback = {
-    x: EDGE_PADDING,
-    y: EDGE_PADDING,
-  };
-
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (!saved) return fallback;
-
-    const parsed = JSON.parse(saved) as Partial<Position>;
-    if (typeof parsed.x !== 'number' || typeof parsed.y !== 'number') {
-      return fallback;
-    }
-
-    return {
-      x: clamp(parsed.x, EDGE_PADDING, window.innerWidth - BUTTON_WIDTH - EDGE_PADDING),
-      y: clamp(parsed.y, EDGE_PADDING, window.innerHeight - BUTTON_HEIGHT - EDGE_PADDING),
-    };
-  } catch {
-    return fallback;
-  }
-}
+const fieldClass = 'h-9 w-full min-w-0 rounded-md border bg-background px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring';
 
 function formatDate(timestamp: number | null) {
   if (!timestamp) return '—';
@@ -88,45 +53,17 @@ function getCardSearchText(card: SafeVirtualCard) {
     .toLowerCase();
 }
 
-function getDashboardSize() {
-  return {
-    height: Math.max(window.innerHeight - DASHBOARD_HEIGHT_OFFSET, 320),
-    width: Math.min(DASHBOARD_WIDTH, window.innerWidth - EDGE_PADDING * 2),
-  };
-}
-
-function getInitialDashboardPosition(): Position {
-  const size = getDashboardSize();
-  const fallback = {
-    x: EDGE_PADDING,
-    y: EDGE_PADDING,
-  };
-
-  try {
-    const saved = localStorage.getItem(DASHBOARD_STORAGE_KEY);
-    if (!saved) return fallback;
-
-    const parsed = JSON.parse(saved) as Partial<Position>;
-    if (typeof parsed.x !== 'number' || typeof parsed.y !== 'number') {
-      return fallback;
-    }
-
-    return {
-      x: clamp(parsed.x, EDGE_PADDING, window.innerWidth - size.width - EDGE_PADDING),
-      y: clamp(parsed.y, EDGE_PADDING, window.innerHeight - size.height - EDGE_PADDING),
-    };
-  } catch {
-    return fallback;
-  }
-}
-
 const App: Component = () => {
-  const [position, setPosition] = createSignal<Position>(getInitialPosition());
-  const [dashboardPosition, setDashboardPosition] = createSignal<Position>(
-    getInitialDashboardPosition(),
-  );
-  const [isDragging, setIsDragging] = createSignal(false);
-  const [isDashboardDragging, setIsDashboardDragging] = createSignal(false);
+  let dialog!: HTMLDialogElement;
+  const launcher = useDraggable('citi-virtual-card-helper-position-v2', { x: 16, y: 16 }, () => ({
+    left: 8, top: 8, right: window.innerWidth - 64, bottom: window.innerHeight - 64,
+  }));
+  const panel = useDraggable('citi-virtual-card-helper-dialog-offset', { x: 0, y: 0 }, () => {
+    const x = Math.max(0, (window.innerWidth - dialog.offsetWidth) / 2 - 8);
+    const y = Math.max(0, (window.innerHeight - dialog.offsetHeight) / 2 - 8);
+    return { left: -x, right: x, top: -y, bottom: y };
+  });
+  let detailSession = 0;
   const [isDashboardOpen, setIsDashboardOpen] = createSignal(false);
   const [cards, setCards] = createSignal<SafeVirtualCard[]>([]);
   const [isLoading, setIsLoading] = createSignal(false);
@@ -143,17 +80,7 @@ const App: Component = () => {
     new Map<string, VirtualCardDetails>(),
   );
 
-  let buttonRef: HTMLButtonElement | undefined;
-  let dashboardRef: HTMLElement | undefined;
-  let dragStart: Position | undefined;
-  let startPosition: Position | undefined;
-  let dashboardDragStart: Position | undefined;
-  let dashboardStartPosition: Position | undefined;
-  let pendingButtonPosition: Position | undefined;
-  let pendingDashboardPosition: Position | undefined;
-  let animationFrameId = 0;
-  let dragDistance = 0;
-  let suppressNextClick = false;
+  const busy = () => isLoading() || !!deactivatingCardId() || !!loadingDetailsCardId();
 
   const parentCards = createMemo(() => {
     const parentCardMap = new Map<string, string>();
@@ -195,22 +122,6 @@ const App: Component = () => {
       );
   });
 
-  const buttonStyle = createMemo(() => ({
-    cursor: isDragging() ? 'grabbing' : 'grab',
-    left: '0px',
-    top: '0px',
-    transform: `translate3d(${position().x}px, ${position().y}px, 0)`,
-    'will-change': 'transform',
-  }));
-
-  const dashboardStyle = createMemo(() => ({
-    height: `${getDashboardSize().height}px`,
-    left: '0px',
-    top: '0px',
-    transform: `translate3d(${dashboardPosition().x}px, ${dashboardPosition().y}px, 0)`,
-    'will-change': 'transform',
-  }));
-
   const cacheStatus = createMemo(() => {
     const savedAt = cacheSavedAt();
     if (!savedAt) return cards().length ? 'Loaded from this session.' : 'No cached cards yet.';
@@ -222,55 +133,6 @@ const App: Component = () => {
       day: 'numeric',
     }).format(new Date(savedAt))}.`;
   });
-
-  const savePosition = (nextPosition: Position) => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(nextPosition));
-  };
-
-  const saveDashboardPosition = (nextPosition: Position) => {
-    localStorage.setItem(DASHBOARD_STORAGE_KEY, JSON.stringify(nextPosition));
-  };
-
-  const boundPosition = (nextPosition: Position) => ({
-    x: clamp(
-      nextPosition.x,
-      EDGE_PADDING,
-      window.innerWidth - (buttonRef?.offsetWidth ?? BUTTON_WIDTH) - EDGE_PADDING,
-    ),
-    y: clamp(
-      nextPosition.y,
-      EDGE_PADDING,
-      window.innerHeight - (buttonRef?.offsetHeight ?? BUTTON_HEIGHT) - EDGE_PADDING,
-    ),
-  });
-
-  const boundDashboardPosition = (nextPosition: Position) => {
-    const size = {
-      height: dashboardRef?.offsetHeight ?? getDashboardSize().height,
-      width: dashboardRef?.offsetWidth ?? getDashboardSize().width,
-    };
-
-    return {
-      x: clamp(nextPosition.x, EDGE_PADDING, window.innerWidth - size.width - EDGE_PADDING),
-      y: clamp(nextPosition.y, EDGE_PADDING, window.innerHeight - size.height - EDGE_PADDING),
-    };
-  };
-
-  const scheduleDragFrame = () => {
-    if (animationFrameId) return;
-
-    animationFrameId = window.requestAnimationFrame(() => {
-      animationFrameId = 0;
-
-      if (pendingButtonPosition && buttonRef) {
-        buttonRef.style.transform = `translate3d(${pendingButtonPosition.x}px, ${pendingButtonPosition.y}px, 0)`;
-      }
-
-      if (pendingDashboardPosition && dashboardRef) {
-        dashboardRef.style.transform = `translate3d(${pendingDashboardPosition.x}px, ${pendingDashboardPosition.y}px, 0)`;
-      }
-    });
-  };
 
   const loadCards = async () => {
     setIsLoading(true);
@@ -315,111 +177,17 @@ const App: Component = () => {
     if (cached) {
       setCards(cached.cards);
       setCacheSavedAt(cached.savedAt);
-      setRefreshStatus('Loaded cached cards. Use Refresh to fetch latest data.');
-      return;
     }
-
-    setRefreshStatus('No cache found. Click Refresh to fetch virtual cards.');
   };
 
-  const openDashboard = () => {
+  function openDashboard() {
+    dialog.showModal();
+    panel.reposition();
     setIsDashboardOpen(true);
-
     if (!cards().length && !isLoading()) {
-      void loadCachedCards();
+      void loadCachedCards().catch(() => setError('Unable to read cached cards. Try Refresh.'));
     }
-  };
-
-  const handlePointerMove = (event: PointerEvent) => {
-    if (dragStart && startPosition) {
-      const deltaX = event.clientX - dragStart.x;
-      const deltaY = event.clientY - dragStart.y;
-      dragDistance = Math.max(dragDistance, Math.hypot(deltaX, deltaY));
-
-      const nextPosition = boundPosition({
-        x: startPosition.x + deltaX,
-        y: startPosition.y + deltaY,
-      });
-
-      pendingButtonPosition = nextPosition;
-      scheduleDragFrame();
-      setPosition(nextPosition);
-      return;
-    }
-
-    if (dashboardDragStart && dashboardStartPosition) {
-      const nextPosition = boundDashboardPosition({
-        x: dashboardStartPosition.x + event.clientX - dashboardDragStart.x,
-        y: dashboardStartPosition.y + event.clientY - dashboardDragStart.y,
-      });
-
-      pendingDashboardPosition = nextPosition;
-      scheduleDragFrame();
-      setDashboardPosition(nextPosition);
-    }
-  };
-
-  const endDrag = () => {
-    if (dragStart) {
-      suppressNextClick = dragDistance > 6;
-      savePosition(position());
-      setIsDragging(false);
-      dragStart = undefined;
-      startPosition = undefined;
-      pendingButtonPosition = undefined;
-    }
-
-    if (dashboardDragStart) {
-      saveDashboardPosition(dashboardPosition());
-      setIsDashboardDragging(false);
-      dashboardDragStart = undefined;
-      dashboardStartPosition = undefined;
-      pendingDashboardPosition = undefined;
-    }
-  };
-
-  const startDrag = (event: PointerEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    dragStart = { x: event.clientX, y: event.clientY };
-    startPosition = position();
-    dragDistance = 0;
-    suppressNextClick = false;
-    setIsDragging(true);
-
-    buttonRef?.setPointerCapture(event.pointerId);
-  };
-
-  const startDashboardDrag = (event: PointerEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    dashboardDragStart = { x: event.clientX, y: event.clientY };
-    dashboardStartPosition = dashboardPosition();
-    setIsDashboardDragging(true);
-
-    dashboardRef?.setPointerCapture(event.pointerId);
-  };
-
-  const handleResize = () => {
-    const nextPosition = boundPosition(position());
-    const nextDashboardPosition = boundDashboardPosition(dashboardPosition());
-
-    setPosition(nextPosition);
-    setDashboardPosition(nextDashboardPosition);
-    savePosition(nextPosition);
-    saveDashboardPosition(nextDashboardPosition);
-  };
-
-  const handleClick = () => {
-    if (suppressNextClick) {
-      suppressNextClick = false;
-      return;
-    }
-
-    openDashboard();
-  };
+  }
 
   const handleDeactivateCard = async (card: SafeVirtualCard) => {
     const confirmed = window.confirm(
@@ -449,12 +217,14 @@ const App: Component = () => {
   };
 
   const handleFetchCardDetails = async (card: SafeVirtualCard) => {
+    const session = detailSession;
     setLoadingDetailsCardId(card.id);
     setError(null);
     setRefreshStatus(`Fetching details for card ending in ${card.last4}…`);
 
     try {
       const details = await fetchVirtualCardDetails(card);
+      if (!dialog.open || session !== detailSession) return;
       setCardDetailsById((currentDetails) => {
         const nextDetails = new Map(currentDetails);
         nextDetails.set(card.id, details);
@@ -471,302 +241,162 @@ const App: Component = () => {
     }
   };
 
-  const handleKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      setIsDashboardOpen(false);
-    }
-  };
-
-  onMount(() => {
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup', endDrag);
-    window.addEventListener('resize', handleResize);
-    window.addEventListener('keydown', handleKeyDown);
-  });
-
-  onCleanup(() => {
-    if (animationFrameId) {
-      window.cancelAnimationFrame(animationFrameId);
-    }
-
-    window.removeEventListener('pointermove', handlePointerMove);
-    window.removeEventListener('pointerup', endDrag);
-    window.removeEventListener('resize', handleResize);
-    window.removeEventListener('keydown', handleKeyDown);
-  });
-
   return (
     <>
       <Button
-        ref={buttonRef}
         type="button"
         aria-label="Open Citi Virtual Card Helper"
-        class="fixed pointer-events-auto touch-none active:scale-95 transition-none"
-        style={buttonStyle()}
-        onPointerDown={startDrag}
-        onClick={handleClick}
+        title="Citi Virtual Card Helper"
+        class="pointer-events-auto fixed top-0 left-0 h-14 w-14 cursor-move touch-none select-none rounded-full p-0 text-lg shadow-2xl"
+        style={{ transform: launcher.transform(), opacity: isDashboardOpen() ? 0 : 1 }}
+        {...launcher.handlers}
+        onClick={(event) => {
+          if (!event.detail || !launcher.didDrag()) openDashboard();
+        }}
       >
-        Virtual Cards
+        ✦
       </Button>
 
-      <Show when={isDashboardOpen()}>
-        <section
-          ref={dashboardRef}
-          class="pointer-events-auto fixed z-50 flex w-[min(760px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-950 shadow-2xl transition-none"
-          style={dashboardStyle()}
-        >
-          <header class="border-b border-slate-200 bg-slate-950 px-5 py-4 text-white">
-            <div
-              class="flex touch-none select-none items-start justify-between gap-4"
-              style={{ cursor: isDashboardDragging() ? 'grabbing' : 'grab' }}
-              onPointerDown={startDashboardDrag}
-            >
-              <div>
-                <p class="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
-                  Citi VAN helper
-                </p>
-                <h2 class="mt-1 text-2xl font-semibold tracking-tight">
-                  Virtual cards
-                </h2>
-                <p class="mt-1 text-sm text-slate-300">{cacheStatus()}</p>
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                class="shrink-0 bg-white/10 text-white hover:bg-white/20"
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={() => setIsDashboardOpen(false)}
-              >
-                Close
-              </Button>
+      <dialog
+        ref={dialog}
+        aria-labelledby="citi-title"
+        class="pointer-events-auto fixed inset-0 m-auto h-[100dvh] max-h-none w-screen max-w-none flex-col overflow-hidden border bg-background text-foreground shadow-2xl backdrop:bg-black/50 open:flex sm:h-[calc(100dvh-72px)] sm:w-[1180px] sm:max-w-[calc(100vw-48px)] sm:rounded-xl"
+        style={{ transform: panel.transform() }}
+        onClose={() => {
+          detailSession++;
+          setIsDashboardOpen(false);
+          setCardDetailsById(new Map());
+          setRefreshStatus('');
+        }}
+        onClick={(event) => {
+          if (event.target !== dialog) return;
+          const rect = dialog.getBoundingClientRect();
+          if (event.clientX < rect.left || event.clientX > rect.right ||
+              event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+        }}
+      >
+        <CardHeader class="border-b p-3 sm:p-6 sm:pb-3">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex-1 touch-none select-none space-y-1 sm:cursor-move" {...panel.handlers}>
+              <CardTitle id="citi-title">Citi Virtual Card Helper</CardTitle>
+              <CardDescription>{cacheStatus()}</CardDescription>
             </div>
-
-          </header>
-
-          <div class="border-b border-slate-200 bg-slate-50 p-4">
-            <div class="grid grid-cols-1 gap-3 md:grid-cols-4">
-              <label class="md:col-span-2">
-                <span class="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-                  Search
-                </span>
-                <input
-                  class="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm outline-none transition focus:border-slate-950 focus:ring-2 focus:ring-slate-950/10"
-                  type="search"
-                  placeholder="Card name, last 4, date, limit..."
-                  value={searchTerm()}
-                  onInput={(event) => setSearchTerm(event.currentTarget.value)}
-                />
-              </label>
-
-              <label>
-                <span class="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-                  Parent card
-                </span>
-                <select
-                  class="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm outline-none transition focus:border-slate-950 focus:ring-2 focus:ring-slate-950/10"
-                  value={parentFilter()}
-                  onChange={(event) => setParentFilter(event.currentTarget.value)}
-                >
-                  <option value="ALL">All parent cards</option>
-                  <For each={parentCards()}>
-                    {(parentCard) => <option value={parentCard.id}>{parentCard.name}</option>}
-                  </For>
-                </select>
-              </label>
-
-              <label>
-                <span class="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-                  Sort created
-                </span>
-                <select
-                  class="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm outline-none transition focus:border-slate-950 focus:ring-2 focus:ring-slate-950/10"
-                  value={sortDirection()}
-                  onChange={(event) => setSortDirection(event.currentTarget.value as SortDirection)}
-                >
-                  <option value="newest">Newest first</option>
-                  <option value="oldest">Oldest first</option>
-                </select>
-              </label>
-            </div>
-
-            <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
-              <div class="inline-flex rounded-md border border-slate-300 bg-white p-1 text-sm">
-                <For
-                  each={[
-                    ['ALL', 'All', selectionCounts().all],
-                    ['ACTIVATED', 'Active', selectionCounts().active],
-                    ['DEACTIVATED', 'Inactive', selectionCounts().inactive],
-                  ] as const}
-                >
-                  {([value, label, count]) => (
-                    <button
-                      type="button"
-                      class={`flex items-center gap-2 rounded px-3 py-1.5 transition ${
-                        statusFilter() === value
-                          ? 'bg-slate-950 text-white'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                      onClick={() => setStatusFilter(value)}
-                    >
-                      <span>{label}</span>
-                      <span
-                        class={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                          statusFilter() === value
-                            ? 'bg-white/20 text-white'
-                            : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {count}
-                      </span>
-                    </button>
-                  )}
-                </For>
-              </div>
-
-              <div class="flex items-center gap-2">
-                <p class="text-sm text-slate-500" aria-live="polite">
-                  <Show
-                    when={refreshStatus()}
-                    fallback={<>Showing {filteredCards().length} of {cards().length}</>}
-                  >
-                    {refreshStatus()}
-                  </Show>
-                </p>
-                <Button
+            <Button variant="outline" onClick={() => dialog.close()}>Close ✕</Button>
+          </div>
+        </CardHeader>
+        <CardContent class="min-h-0 flex-1 space-y-4 overflow-auto overscroll-contain p-3 pt-0 pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:p-6 sm:pt-0 sm:pb-8">
+          <div role="group" aria-label="Card status" class="grid h-9 grid-cols-3 rounded-lg bg-muted p-1 text-muted-foreground">
+            <For each={['ALL', 'ACTIVATED', 'DEACTIVATED'] as const}>
+              {(value) => (
+                <button
                   type="button"
-                  variant="outline"
-                  size="sm"
-                  class="border-slate-300 bg-white text-slate-950 hover:bg-slate-100"
-                  disabled={isLoading()}
-                  onClick={() => void loadCards()}
+                  aria-pressed={statusFilter() === value}
+                  class={cn(
+                    'rounded-md text-xs font-medium transition-colors hover:text-foreground sm:text-sm',
+                    statusFilter() === value && 'bg-background text-foreground shadow-sm',
+                  )}
+                  onClick={() => setStatusFilter(value)}
                 >
-                  {isLoading() ? 'Refreshing…' : 'Refresh'}
-                </Button>
-              </div>
-            </div>
+                  {value === 'ALL' ? `All (${selectionCounts().all})`
+                    : value === 'ACTIVATED' ? `Active (${selectionCounts().active})`
+                    : `Inactive (${selectionCounts().inactive})`}
+                </button>
+              )}
+            </For>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-auto bg-white">
-            <Show when={error()}>
-              <div class="m-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-                {error()}
-              </div>
-            </Show>
+          <div class="grid grid-cols-2 items-end gap-2 md:grid-cols-[2fr_1fr_1fr_auto]">
+            <label class="col-span-2 space-y-1 text-xs text-muted-foreground md:col-span-1">
+              <span class="block">Search</span>
+              <input
+                class={fieldClass}
+                type="search"
+                placeholder="Name, last 4 digits, date, or limit"
+                value={searchTerm()}
+                onInput={(event) => setSearchTerm(event.currentTarget.value)}
+              />
+            </label>
+            <label class="min-w-0 space-y-1 text-xs text-muted-foreground">
+              <span class="block">Parent card</span>
+              <select class={fieldClass} value={parentFilter()} onChange={(event) => setParentFilter(event.currentTarget.value)}>
+                <option value="ALL">All parent cards</option>
+                <For each={parentCards()}>
+                  {(parent) => <option value={parent.id}>{parent.name}</option>}
+                </For>
+              </select>
+            </label>
+            <label class="min-w-0 space-y-1 text-xs text-muted-foreground">
+              <span class="block">Created date</span>
+              <select class={fieldClass} value={sortDirection()} onChange={(event) => setSortDirection(event.currentTarget.value as SortDirection)}>
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+              </select>
+            </label>
+            <Button class="col-span-2 md:col-span-1" disabled={busy()} onClick={loadCards}>
+              {isLoading() ? 'Refreshing…' : 'Refresh'}
+            </Button>
+          </div>
 
-            <Show when={isLoading() && !cards().length}>
-              <div class="flex h-64 items-center justify-center text-sm text-slate-500">
-                Loading every virtual card page…
-              </div>
+          <Show when={refreshStatus()}>
+            <p role="status" class="text-xs text-muted-foreground">{refreshStatus()}</p>
+          </Show>
+          <Show when={error()}>
+            <div role="alert" class="rounded-md border border-destructive/50 bg-destructive/10 p-2 text-xs text-destructive">
+              {error()}
+            </div>
+          </Show>
+          <section aria-label="Virtual cards" class="space-y-3 rounded-md border p-2 text-xs">
+            <Show when={!filteredCards().length}>
+              <p class="py-8 text-center text-sm text-muted-foreground">
+                {isLoading() ? 'Loading virtual cards…' : cards().length ? 'No cards match your filters.'
+                  : cacheSavedAt() ? 'No virtual cards found.' : 'Select Refresh to load your virtual cards.'}
+              </p>
             </Show>
-
-            <Show when={!isLoading() && !error() && !filteredCards().length}>
-              <div class="flex h-64 items-center justify-center text-sm text-slate-500">
-                No cards match your filters.
-              </div>
-            </Show>
-
-            <div class="divide-y divide-slate-100">
-              <For each={filteredCards()}>
-                {(card) => (
-                  <article class="grid grid-cols-[56px_1fr_auto] gap-3 px-4 py-3 transition hover:bg-slate-50">
-                    <div class="flex h-10 w-14 items-center justify-center overflow-hidden rounded-md bg-slate-100">
-                      <Show when={card.parentCardArtUrl} fallback={<span class="text-xs">Card</span>}>
-                        <img
-                          class="h-full w-full object-cover"
-                          src={card.parentCardArtUrl ?? ''}
-                          alt=""
-                        />
+            <For each={filteredCards()}>
+              {(card) => {
+                const details = () => cardDetailsById().get(card.id);
+                return (
+                  <article class="flex flex-col gap-3 rounded-md bg-muted p-3 lg:flex-row lg:items-center lg:justify-between">
+                    <div class="flex min-w-0 flex-1 gap-3">
+                      <Show when={card.parentCardArtUrl}>
+                        {(url) => <img class="h-[38px] w-[60px] shrink-0 rounded-sm object-cover" src={url()} alt="" />}
                       </Show>
-                    </div>
-
-                    <div class="min-w-0">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <p class="truncate text-sm font-semibold text-slate-950">
-                          {card.nickname}
-                        </p>
-                        <span
-                          class={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                            card.status === 'ACTIVATED'
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {card.status === 'ACTIVATED' ? 'Active' : 'Inactive'}
-                        </span>
-                      </div>
-                      <p class="mt-0.5 truncate text-xs text-slate-500">{card.parentCardName}</p>
-                      <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
-                        <Show
-                          when={cardDetailsById().get(card.id)}
-                          keyed
-                          fallback={<span class="font-mono">•••• •••• •••• {card.last4}</span>}
-                        >
-                          {(details) => <span class="font-mono">{details.cardNumber}</span>}
-                        </Show>
-                        <Show
-                          when={cardDetailsById().get(card.id)}
-                          keyed
-                          fallback={<span>CVV •••</span>}
-                        >
-                          {(details) => <span>CVV {details.cvv}</span>}
-                        </Show>
-                        <span>Limit {formatLimit(card.dailyLimit)}</span>
-                        <Show
-                          when={cardDetailsById().get(card.id)}
-                          keyed
-                          fallback={<span>Exp {card.expiry}</span>}
-                        >
-                          {(details) => <span>Exp {details.expiry}</span>}
-                        </Show>
-                        <span>Created {formatDate(card.createdAtMs)}</span>
-                      </div>
-                    </div>
-
-                    <div class="flex min-w-36 flex-col items-end gap-2 text-right text-xs text-slate-400">
-                      <span>v{card.vanVersion || '—'}</span>
-                      <Show when={card.status === 'ACTIVATED'}>
-                        <div class="flex flex-col items-stretch gap-1.5">
-                          <Button
-                            type="button"
-                            variant={cardDetailsById().has(card.id) ? 'secondary' : 'default'}
-                            size="sm"
-                            class={
-                              cardDetailsById().has(card.id)
-                                ? 'h-8 justify-start bg-cyan-50 px-2 text-xs text-cyan-700 hover:bg-cyan-100'
-                                : 'h-8 justify-start bg-cyan-600 px-2 text-xs text-white hover:bg-cyan-700'
-                            }
-                            disabled={loadingDetailsCardId() === card.id}
-                            onClick={() => void handleFetchCardDetails(card)}
-                          >
-                            <span aria-hidden="true">👁</span>
-                            {loadingDetailsCardId() === card.id
-                              ? 'Fetching…'
-                              : cardDetailsById().has(card.id)
-                                ? 'Refresh details'
-                                : 'Show number/CVV'}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            class="h-8 justify-start border-red-300 bg-red-50 px-2 text-xs font-semibold text-red-700 hover:bg-red-100 hover:text-red-800"
-                            disabled={deactivatingCardId() === card.id}
-                            onClick={() => void handleDeactivateCard(card)}
-                          >
-                            <span aria-hidden="true">✕</span>
-                            {deactivatingCardId() === card.id ? 'Deactivating…' : 'Deactivate card'}
-                          </Button>
+                      <div class="min-w-0 flex-1 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <h2 class="wrap-anywhere text-sm font-medium">{card.nickname}</h2>
+                          <span class="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-[11px]">
+                            <span class={cn('size-1.5 rounded-full', card.status === 'ACTIVATED' ? 'bg-emerald-600' : 'bg-muted-foreground')} />
+                            {card.status === 'ACTIVATED' ? 'Active' : 'Inactive'}
+                          </span>
                         </div>
-                      </Show>
+                        <p class="wrap-anywhere text-muted-foreground">{card.parentCardName} · v{card.vanVersion || '—'}</p>
+                        <div class="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                          <span class="font-mono">{details()?.cardNumber ?? `•••• •••• •••• ${card.last4}`}</span>
+                          <span>CVV {details()?.cvv ?? '•••'}</span>
+                          <span>Exp {details()?.expiry ?? card.expiry}</span>
+                          <span>Daily limit {formatLimit(card.dailyLimit)}</span>
+                          <span>Created {formatDate(card.createdAtMs)}</span>
+                        </div>
+                      </div>
                     </div>
+                    <Show when={card.status === 'ACTIVATED'}>
+                      <div class="flex flex-wrap gap-2 sm:justify-end">
+                        <Button variant="outline" size="sm" disabled={busy()} onClick={() => handleFetchCardDetails(card)}>
+                          {loadingDetailsCardId() === card.id ? 'Fetching…' : details() ? 'Refresh details' : 'Show number/CVV'}
+                        </Button>
+                        <Button variant="outline" size="sm" class="text-destructive hover:text-destructive"
+                          disabled={busy()} onClick={() => handleDeactivateCard(card)}>
+                          {deactivatingCardId() === card.id ? 'Deactivating…' : 'Deactivate card'}
+                        </Button>
+                      </div>
+                    </Show>
                   </article>
-                )}
-              </For>
-            </div>
-          </div>
-        </section>
-      </Show>
+                );
+              }}
+            </For>
+          </section>
+        </CardContent>
+      </dialog>
     </>
   );
 };

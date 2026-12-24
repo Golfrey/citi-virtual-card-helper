@@ -12,8 +12,8 @@ It is built with Solid, Vite, Tailwind v4, vite-plugin-monkey, and local shadcn-
 
 ## Features
 
-- Floating draggable **Virtual Cards** button
-- Draggable dashboard panel
+- Floating draggable **✦** button
+- Centered, draggable dashboard with a full-screen mobile layout
 - Fetches all Citi virtual account number pages
 - Shows total, active, inactive, and API-call counts
 - Filter by parent/physical card
@@ -37,8 +37,8 @@ The dashboard intentionally:
 
 - does **not** persist full virtual card numbers
 - does **not** persist CVVs
-- renders only masked card numbers and last 4 digits
-- keeps fetched data in memory only
+- masks card numbers and CVVs until you choose **Show number/CVV**
+- clears revealed details when you close the dashboard and caches masked card records in IndexedDB
 - stores only UI positions in `localStorage`
 
 Do not add logging of raw Citi API responses. Those responses can include sensitive payment data.
@@ -61,7 +61,7 @@ Do not add logging of raw Citi API responses. Those responses can include sensit
    https://online.citi.com/US/ag/dashboard/summary
    ```
 
-5. Click the **Virtual Cards** button.
+5. Click the **✦** button.
 
 ## Development
 

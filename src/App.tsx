@@ -1,15 +1,9 @@
-import { For, Show, createMemo, createSignal } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
 import type { Component } from 'solid-js';
 
 import { Button } from '@/components/ui/button';
-import {
-  deactivateVirtualCard,
-  fetchAllVirtualCards,
-  fetchVirtualCardDetails,
-} from '@/citiVanApi';
-import type { SafeVirtualCard, VirtualCardDetails } from '@/citiVanApi';
-import { getCachedVirtualCards, saveCachedVirtualCards } from '@/cardStorage';
-
+import type { SafeVirtualCard } from '@/citiVanApi';
+import { useVirtualCards } from '@/hooks/useVirtualCards';
 import { CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useDraggable } from '@/hooks/useDraggable';
 import { cn } from '@/lib/utils';
@@ -19,24 +13,19 @@ type StatusFilter = 'ALL' | 'ACTIVATED' | 'DEACTIVATED';
 
 const fieldClass = 'h-9 w-full min-w-0 rounded-md border bg-background px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring';
 
-function formatDate(timestamp: number | null) {
-  if (!timestamp) return '—';
+const dateFormatter = new Intl.DateTimeFormat('en-US', {
+  day: '2-digit', month: '2-digit', year: 'numeric',
+});
+const limitFormatter = new Intl.NumberFormat('en-US', {
+  currency: 'USD', maximumFractionDigits: 0, style: 'currency',
+});
 
-  return new Intl.DateTimeFormat('en-US', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  }).format(new Date(timestamp));
+function formatDate(timestamp: number | null) {
+  return timestamp ? dateFormatter.format(timestamp) : '—';
 }
 
 function formatLimit(amount: number) {
-  return amount > 0
-    ? new Intl.NumberFormat('en-US', {
-        currency: 'USD',
-        maximumFractionDigits: 0,
-        style: 'currency',
-      }).format(amount)
-    : 'None';
+  return amount > 0 ? limitFormatter.format(amount) : 'None';
 }
 
 function getCardSearchText(card: SafeVirtualCard) {
@@ -45,7 +34,6 @@ function getCardSearchText(card: SafeVirtualCard) {
     card.parentCardName,
     card.last4,
     card.expiry,
-    card.status,
     formatDate(card.createdAtMs),
     formatLimit(card.dailyLimit),
   ]
@@ -54,33 +42,29 @@ function getCardSearchText(card: SafeVirtualCard) {
 }
 
 const App: Component = () => {
+  let launcherButton!: HTMLButtonElement;
   let dialog!: HTMLDialogElement;
   const launcher = useDraggable('citi-virtual-card-helper-position-v2', { x: 16, y: 16 }, () => ({
-    left: 8, top: 8, right: window.innerWidth - 64, bottom: window.innerHeight - 64,
+    left: 8, top: 8, right: window.innerWidth - launcherButton.offsetWidth - 8,
+    bottom: window.innerHeight - launcherButton.offsetHeight - 8,
   }));
   const panel = useDraggable('citi-virtual-card-helper-dialog-offset', { x: 0, y: 0 }, () => {
     const x = Math.max(0, (window.innerWidth - dialog.offsetWidth) / 2 - 8);
     const y = Math.max(0, (window.innerHeight - dialog.offsetHeight) / 2 - 8);
     return { left: -x, right: x, top: -y, bottom: y };
   });
-  let detailSession = 0;
+
   const [isDashboardOpen, setIsDashboardOpen] = createSignal(false);
-  const [cards, setCards] = createSignal<SafeVirtualCard[]>([]);
-  const [isLoading, setIsLoading] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  const [cacheSavedAt, setCacheSavedAt] = createSignal<number | null>(null);
+  const {
+    snapshot, isCached, busy, isLoading, error, refreshStatus, deactivatingCardId,
+    loadingDetailsCardId, cardDetailsById, closeDashboard, restoreCache,
+    refresh, handleDeactivateCard, handleFetchCardDetails,
+  } = useVirtualCards();
+  const cards = createMemo(() => snapshot()?.cards ?? []);
   const [parentFilter, setParentFilter] = createSignal('ALL');
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('ALL');
   const [sortDirection, setSortDirection] = createSignal<SortDirection>('newest');
   const [searchTerm, setSearchTerm] = createSignal('');
-  const [refreshStatus, setRefreshStatus] = createSignal('');
-  const [deactivatingCardId, setDeactivatingCardId] = createSignal<string | null>(null);
-  const [loadingDetailsCardId, setLoadingDetailsCardId] = createSignal<string | null>(null);
-  const [cardDetailsById, setCardDetailsById] = createSignal(
-    new Map<string, VirtualCardDetails>(),
-  );
-
-  const busy = () => isLoading() || !!deactivatingCardId() || !!loadingDetailsCardId();
 
   const parentCards = createMemo(() => {
     const parentCardMap = new Map<string, string>();
@@ -94,12 +78,21 @@ const App: Component = () => {
     );
   });
 
+  createEffect(() => {
+    if (parentFilter() !== 'ALL' && !parentCards().some(parent => parent.id === parentFilter())) {
+      setParentFilter('ALL');
+    }
+  });
+
   const selectionCards = createMemo(() => {
     const query = searchTerm().trim().toLowerCase();
+    const status = query === 'active' || query === 'activated' ? 'ACTIVATED'
+      : query === 'inactive' || query === 'deactivated' ? 'DEACTIVATED' : null;
 
     return cards()
       .filter((card) => parentFilter() === 'ALL' || card.parentCardId === parentFilter())
-      .filter((card) => !query || getCardSearchText(card).includes(query));
+      .filter((card) => !query || (status ? card.status === status :
+        getCardSearchText(card).includes(query) || card.status.toLowerCase().includes(query)));
   });
 
   const selectionCounts = createMemo(() => {
@@ -123,127 +116,27 @@ const App: Component = () => {
   });
 
   const cacheStatus = createMemo(() => {
-    const savedAt = cacheSavedAt();
-    if (!savedAt) return cards().length ? 'Loaded from this session.' : 'No cached cards yet.';
-
-    return `Cached ${cards().length} cards at ${new Intl.DateTimeFormat('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-      month: 'short',
-      day: 'numeric',
-    }).format(new Date(savedAt))}.`;
+    const current = snapshot();
+    if (!current) return 'No cached cards yet.';
+    const timestamp = new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric', minute: '2-digit', month: 'short', day: 'numeric',
+    }).format(current.savedAt);
+    const calls = current.pagesFetched;
+    const count = current.cards.length;
+    return `${isCached() ? 'Cached' : 'Loaded'} ${count} card${count === 1 ? '' : 's'} at ${timestamp} · ${calls} API call${calls === 1 ? '' : 's'}`;
   });
-
-  const loadCards = async () => {
-    setIsLoading(true);
-    setError(null);
-    setRefreshStatus('Refreshing virtual cards…');
-
-    try {
-      const result = await fetchAllVirtualCards((progress) => {
-        setRefreshStatus(
-          `Fetched ${progress.cardsFetched} cards from ${progress.pagesFetched} API call${
-            progress.pagesFetched === 1 ? '' : 's'
-          }…`,
-        );
-      });
-      const savedAt = Date.now();
-
-      setCards(result.cards);
-      setCacheSavedAt(savedAt);
-      setCardDetailsById(new Map());
-      await saveCachedVirtualCards({
-        cards: result.cards,
-        pagesFetched: result.pagesFetched,
-        savedAt,
-      });
-      setRefreshStatus(
-        `Updated ${result.cards.length} cards from ${result.pagesFetched} API call${
-          result.pagesFetched === 1 ? '' : 's'
-        }.`,
-      );
-    } catch (loadError) {
-      setRefreshStatus('Refresh failed.');
-      setError(loadError instanceof Error ? loadError.message : 'Unable to load cards');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const loadCachedCards = async () => {
-    setError(null);
-    const cached = await getCachedVirtualCards();
-
-    if (cached) {
-      setCards(cached.cards);
-      setCacheSavedAt(cached.savedAt);
-    }
-  };
 
   function openDashboard() {
     dialog.showModal();
     panel.reposition();
     setIsDashboardOpen(true);
-    if (!cards().length && !isLoading()) {
-      void loadCachedCards().catch(() => setError('Unable to read cached cards. Try Refresh.'));
-    }
+    void restoreCache();
   }
-
-  const handleDeactivateCard = async (card: SafeVirtualCard) => {
-    const confirmed = window.confirm(
-      `Deactivate virtual card ending in ${card.last4}? This cannot be undone.`,
-    );
-
-    if (!confirmed) return;
-
-    setDeactivatingCardId(card.id);
-    setError(null);
-    setRefreshStatus(`Deactivating card ending in ${card.last4}…`);
-
-    try {
-      await deactivateVirtualCard(card);
-      setRefreshStatus(`Card ending in ${card.last4} deactivated. Refreshing list…`);
-      await loadCards();
-    } catch (deactivateError) {
-      setRefreshStatus('Deactivate failed.');
-      setError(
-        deactivateError instanceof Error
-          ? deactivateError.message
-          : 'Unable to deactivate card',
-      );
-    } finally {
-      setDeactivatingCardId(null);
-    }
-  };
-
-  const handleFetchCardDetails = async (card: SafeVirtualCard) => {
-    const session = detailSession;
-    setLoadingDetailsCardId(card.id);
-    setError(null);
-    setRefreshStatus(`Fetching details for card ending in ${card.last4}…`);
-
-    try {
-      const details = await fetchVirtualCardDetails(card);
-      if (!dialog.open || session !== detailSession) return;
-      setCardDetailsById((currentDetails) => {
-        const nextDetails = new Map(currentDetails);
-        nextDetails.set(card.id, details);
-        return nextDetails;
-      });
-      setRefreshStatus(`Fetched details for card ending in ${card.last4}.`);
-    } catch (detailsError) {
-      setRefreshStatus('Card detail fetch failed.');
-      setError(
-        detailsError instanceof Error ? detailsError.message : 'Unable to fetch card details',
-      );
-    } finally {
-      setLoadingDetailsCardId(null);
-    }
-  };
 
   return (
     <>
       <Button
+        ref={launcherButton}
         type="button"
         aria-label="Open Citi Virtual Card Helper"
         title="Citi Virtual Card Helper"
@@ -263,10 +156,8 @@ const App: Component = () => {
         class="pointer-events-auto fixed inset-0 m-auto h-[100dvh] max-h-none w-screen max-w-none flex-col overflow-hidden border bg-background text-foreground shadow-2xl backdrop:bg-black/50 open:flex sm:h-[calc(100dvh-72px)] sm:w-[1180px] sm:max-w-[calc(100vw-48px)] sm:rounded-xl"
         style={{ transform: panel.transform() }}
         onClose={() => {
-          detailSession++;
           setIsDashboardOpen(false);
-          setCardDetailsById(new Map());
-          setRefreshStatus('');
+          closeDashboard();
         }}
         onClick={(event) => {
           if (event.target !== dialog) return;
@@ -321,7 +212,7 @@ const App: Component = () => {
               <select class={fieldClass} value={parentFilter()} onChange={(event) => setParentFilter(event.currentTarget.value)}>
                 <option value="ALL">All parent cards</option>
                 <For each={parentCards()}>
-                  {(parent) => <option value={parent.id}>{parent.name}</option>}
+                  {(parent) => <option value={parent.id} selected={parent.id === parentFilter()}>{parent.name}</option>}
                 </For>
               </select>
             </label>
@@ -332,7 +223,7 @@ const App: Component = () => {
                 <option value="oldest">Oldest first</option>
               </select>
             </label>
-            <Button class="col-span-2 md:col-span-1" disabled={busy()} onClick={loadCards}>
+            <Button class="col-span-2 md:col-span-1" disabled={busy()} onClick={refresh}>
               {isLoading() ? 'Refreshing…' : 'Refresh'}
             </Button>
           </div>
@@ -349,7 +240,7 @@ const App: Component = () => {
             <Show when={!filteredCards().length}>
               <p class="py-8 text-center text-sm text-muted-foreground">
                 {isLoading() ? 'Loading virtual cards…' : cards().length ? 'No cards match your filters.'
-                  : cacheSavedAt() ? 'No virtual cards found.' : 'Select Refresh to load your virtual cards.'}
+                  : snapshot() ? 'No virtual cards found.' : 'Select Refresh to load your virtual cards.'}
               </p>
             </Show>
             <For each={filteredCards()}>
@@ -366,7 +257,7 @@ const App: Component = () => {
                           <h2 class="wrap-anywhere text-sm font-medium">{card.nickname}</h2>
                           <span class="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-[11px]">
                             <span class={cn('size-1.5 rounded-full', card.status === 'ACTIVATED' ? 'bg-emerald-600' : 'bg-muted-foreground')} />
-                            {card.status === 'ACTIVATED' ? 'Active' : 'Inactive'}
+                            {card.status === 'ACTIVATED' ? 'Active' : card.status === 'DEACTIVATED' ? 'Inactive' : card.status}
                           </span>
                         </div>
                         <p class="wrap-anywhere text-muted-foreground">{card.parentCardName} · v{card.vanVersion || '—'}</p>

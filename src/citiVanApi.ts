@@ -22,6 +22,15 @@ export type CitiVirtualCard = {
   virtualCardNumber?: string;
 };
 
+// Browsers may include response text in JSON parse errors. Keep it out of the UI.
+async function readCitiJson<T>(response: Response): Promise<T> {
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('Citi returned an unreadable response. Check your session and refresh.');
+  }
+}
+
 type VirtualAccountsResponse = {
   moreVirtualCardNumberFlag?: boolean;
   nextVirtualCardSequenceNumber?: string;
@@ -130,7 +139,7 @@ function parseEpochMs(value: string | null | undefined) {
   if (!value) return null;
 
   const timestamp = Number(value);
-  return Number.isFinite(timestamp) ? timestamp : null;
+  return Number.isFinite(new Date(timestamp).getTime()) ? timestamp : null;
 }
 
 function getCentralTime() {
@@ -250,8 +259,6 @@ function refreshE2ESessionFromHeaders(response: Response, session: E2ESession) {
     return;
   }
 
-  session.eventId = eventId;
-
   if (eventIdExpiryTime) {
     try {
       const decryptedSeconds = aesDecryptUtf8(
@@ -289,6 +296,7 @@ function refreshE2ESessionFromHeaders(response: Response, session: E2ESession) {
     throw new Error('Unable to decrypt Citi E2E server random');
   }
 
+  session.eventId = eventId;
   session.serverRandom = serverRandomPayload;
 }
 
@@ -318,7 +326,7 @@ async function getE2ESession() {
     expiry: new Date(0),
     serverRandom: '',
   };
-  const publicKeyResponse = (await keyResponse.json()) as E2EKeyResponse;
+  const publicKeyResponse = await readCitiJson<E2EKeyResponse>(keyResponse);
   const encryptedPayload = getEncryptedKeyPayload(publicKeyResponse, session);
 
   const exchangeResponse = await fetch(E2E_KEY_PATH, {
@@ -338,6 +346,9 @@ async function getE2ESession() {
   }
 
   refreshE2ESessionFromHeaders(exchangeResponse, session);
+  if (!session.eventId) {
+    throw new Error('Citi did not establish a card detail session.');
+  }
   e2eSession = session;
   return session;
 }
@@ -377,6 +388,8 @@ export async function fetchAllVirtualCards(
   const headers = getCitiHeaders();
   const cards: SafeVirtualCard[] = [];
   let pagesFetched = 0;
+  const sequences = new Set<string>();
+  const ids = new Set<string>();
   let nextUrl = VIRTUAL_ACCOUNTS_PATH;
 
   while (nextUrl) {
@@ -392,17 +405,29 @@ export async function fetchAllVirtualCards(
       throw new Error(`Citi virtual card request failed with ${response.status}`);
     }
 
-    const data = (await response.json()) as VirtualAccountsResponse;
-    cards.push(...(data.virtualCardList ?? []).map(toSafeVirtualCard));
+    const data = await readCitiJson<VirtualAccountsResponse>(response);
+    if (!Array.isArray(data?.virtualCardList)) {
+      throw new Error('Citi did not return a virtual card list.');
+    }
+    for (const card of data.virtualCardList) {
+      if (typeof card?.cardStatus !== 'string' || !card.cardStatus) {
+        throw new Error('Citi returned a card without a status.');
+      }
+      if (typeof card.uuid !== 'string' || !card.uuid || ids.has(card.uuid)) {
+        throw new Error('Citi returned a missing or duplicate virtual card ID.');
+      }
+      ids.add(card.uuid);
+      cards.push(toSafeVirtualCard(card));
+    }
     onProgress?.({ cardsFetched: cards.length, pagesFetched });
 
-    if (data.moreVirtualCardNumberFlag && data.nextVirtualCardSequenceNumber) {
-      nextUrl = `${VIRTUAL_ACCOUNTS_PATH}?moreVirtualCardNumberFlag=true&nextVirtualCardSequenceNumber=${encodeURIComponent(
-        data.nextVirtualCardSequenceNumber,
-      )}`;
-    } else {
-      nextUrl = '';
+    if (!data.moreVirtualCardNumberFlag) break;
+    const sequence = data.nextVirtualCardSequenceNumber;
+    if (!sequence || sequences.has(sequence)) {
+      throw new Error('Citi returned a missing or repeated page token. The list is incomplete.');
     }
+    sequences.add(sequence);
+    nextUrl = `${VIRTUAL_ACCOUNTS_PATH}?moreVirtualCardNumberFlag=true&nextVirtualCardSequenceNumber=${encodeURIComponent(sequence)}`;
   }
 
   return { cards, pagesFetched };
@@ -423,13 +448,10 @@ export async function deactivateVirtualCard(card: Pick<SafeVirtualCard, 'id' | '
     throw new Error(`Citi deactivate request failed with ${response.status}`);
   }
 
-  const data = (await response.json()) as {
-    responseMessage?: string;
-    responseStatus?: string;
-  };
+  const data = await readCitiJson<{ responseStatus?: string }>(response);
 
-  if (data.responseStatus && data.responseStatus !== 'SUCCESS') {
-    throw new Error(data.responseMessage || 'Citi did not deactivate the virtual card');
+  if (data?.responseStatus !== 'SUCCESS') {
+    throw new Error('Citi did not confirm deactivation. Refresh to check the card status.');
   }
 
   return data;
@@ -452,6 +474,7 @@ export async function fetchVirtualCardDetails(
   });
 
   if (!response.ok) {
+    e2eSession = null;
     if (response.status === 403) {
       throw new Error('Citi requires MFA before showing this card detail. Reveal it once in Citi, then try again.');
     }
@@ -459,7 +482,11 @@ export async function fetchVirtualCardDetails(
     throw new Error(`Citi card detail request failed with ${response.status}`);
   }
 
-  const data = (await response.json()) as VirtualCardDetailsResponse;
+  const data = await readCitiJson<VirtualCardDetailsResponse>(response);
+
+  if (data?.uuid !== card.id) {
+    throw new Error('Citi returned details for a different card. Refresh and try again.');
+  }
 
   if (!data.virtualCardNumber || !data.cvvNumber) {
     throw new Error('Citi did not return card details');

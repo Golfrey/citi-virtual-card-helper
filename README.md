@@ -41,6 +41,8 @@ The dashboard intentionally:
 - clears revealed details when you close the dashboard and caches masked card records in IndexedDB
 - stores only UI positions in `localStorage`
 
+The masked cache is shared by the Citi site in this browser profile. Refresh after changing accounts. Use separate browser profiles on shared devices.
+
 Do not add logging of raw Citi API responses. Those responses can include sensitive payment data.
 
 ## Install from GitHub release
@@ -70,6 +72,15 @@ Install dependencies:
 ```bash
 pnpm install
 ```
+
+Install the Chromium test browser once and run the checks.
+
+```bash
+pnpm exec playwright install chromium
+pnpm test
+```
+
+The test command checks TypeScript, builds the userscript, and exercises it in an isolated browser with synthetic responses. It does not need a Citi account.
 
 Run the dev server:
 

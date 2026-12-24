@@ -40,19 +40,18 @@ async function runStoreOperation<T>(
 ) {
   const database = await openDatabase();
 
-  return new Promise<T>((resolve, reject) => {
-    const transaction = database.transaction(storeName, mode);
-    const store = transaction.objectStore(storeName);
-    const request = operation(store);
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const transaction = database.transaction(storeName, mode);
+      const request = operation(transaction.objectStore(storeName));
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB operation failed'));
-    transaction.oncomplete = () => database.close();
-    transaction.onerror = () => {
-      database.close();
-      reject(transaction.error ?? new Error('IndexedDB transaction failed'));
-    };
-  });
+      // A successful request can still be rolled back before commit.
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onabort = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
+    });
+  } finally {
+    database.close();
+  }
 }
 
 export async function getCachedVirtualCards() {

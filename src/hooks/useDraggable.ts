@@ -7,6 +7,14 @@ export function useDraggable(key: string, initial: Position, bounds: () => Bound
   const [position, setPosition] = createSignal(initial);
   let drag: { id: number; x: number; y: number; origin: Position } | undefined;
   let moved = false;
+  let pending: Position | undefined;
+  let frame: number | undefined;
+
+  function flush() {
+    frame = undefined;
+    if (pending) constrain(pending);
+    pending = undefined;
+  }
 
   function constrain({ x, y }: Position) {
     const { left, top, right, bottom } = bounds();
@@ -26,12 +34,17 @@ export function useDraggable(key: string, initial: Position, bounds: () => Bound
     const resize = () => constrain(position());
     resize();
     window.addEventListener('resize', resize);
-    onCleanup(() => window.removeEventListener('resize', resize));
+    onCleanup(() => {
+      window.removeEventListener('resize', resize);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    });
   });
 
   function end(event: PointerEvent) {
     if (drag?.id !== event.pointerId) return;
     drag = undefined;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    flush();
     if (moved) {
       try {
         localStorage.setItem(key, JSON.stringify(position()));
@@ -58,7 +71,8 @@ export function useDraggable(key: string, initial: Position, bounds: () => Bound
         const dy = event.clientY - drag.y;
         if (!moved && Math.hypot(dx, dy) < 5) return;
         moved = true;
-        constrain({ x: drag.origin.x + dx, y: drag.origin.y + dy });
+        pending = { x: drag.origin.x + dx, y: drag.origin.y + dy };
+        frame ??= requestAnimationFrame(flush);
       },
       onPointerUp: end,
       onPointerCancel: end,

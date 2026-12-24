@@ -6,17 +6,6 @@ type DivProps = JSX.HTMLAttributes<HTMLDivElement>;
 type HeadingProps = JSX.HTMLAttributes<HTMLHeadingElement>;
 type ParagraphProps = JSX.HTMLAttributes<HTMLParagraphElement>;
 
-export function Card(props: DivProps) {
-  const [local, rest] = splitProps(props, ['class']);
-
-  return (
-    <div
-      class={cn('rounded-xl border bg-card text-card-foreground shadow', local.class)}
-      {...rest}
-    />
-  );
-}
-
 export function CardHeader(props: DivProps) {
   const [local, rest] = splitProps(props, ['class']);
 
@@ -44,10 +33,4 @@ export function CardContent(props: DivProps) {
   const [local, rest] = splitProps(props, ['class']);
 
   return <div class={cn('p-6 pt-0', local.class)} {...rest} />;
-}
-
-export function CardFooter(props: DivProps) {
-  const [local, rest] = splitProps(props, ['class']);
-
-  return <div class={cn('flex items-center p-6 pt-0', local.class)} {...rest} />;
 }

@@ -457,12 +457,15 @@ export async function deactivateVirtualCard(card: Pick<SafeVirtualCard, 'id' | '
   return data;
 }
 
-export async function fetchVirtualCardDetails(
-  card: Pick<SafeVirtualCard, 'id' | 'parentCardId'>,
-): Promise<VirtualCardDetails> {
+type CardIdentity = Pick<SafeVirtualCard, 'id' | 'parentCardId' | 'last4'>;
+
+export class CardNumberUnavailable extends Error {}
+
+async function requestDetails(card: CardIdentity, signal?: AbortSignal) {
   const session = await getE2ESession();
   const encryptedKey = encryptE2EValue('testvan', session);
   const response = await fetch(DETAILS_PATH, {
+    signal,
     body: JSON.stringify({
       accountId: card.parentCardId,
       encryptedKey,
@@ -479,6 +482,9 @@ export async function fetchVirtualCardDetails(
       throw new Error('Citi requires MFA before showing this card detail. Reveal it once in Citi, then try again.');
     }
 
+    if (response.status === 404 || response.status === 410) {
+      throw new CardNumberUnavailable('Citi did not return a number for this card.');
+    }
     throw new Error(`Citi card detail request failed with ${response.status}`);
   }
 
@@ -488,16 +494,14 @@ export async function fetchVirtualCardDetails(
     throw new Error('Citi returned details for a different card. Refresh and try again.');
   }
 
-  if (!data.virtualCardNumber || !data.cvvNumber) {
-    throw new Error('Citi did not return card details');
+  if (!data.virtualCardNumber) {
+    throw new CardNumberUnavailable('Citi did not return a number for this card.');
   }
 
-  const details = {
-    cardNumber: formatCardNumber(decryptE2EValue(data.virtualCardNumber, session)),
-    cvv: decryptE2EValue(data.cvvNumber, session),
-    expiry: formatDetailsExpiry(data.cardExpiryDate),
-    id: data.uuid,
-  };
+  const digits = decryptE2EValue(data.virtualCardNumber, session).replace(/\s/g, '');
+  if (!/^\d{13,19}$/.test(digits) || !digits.endsWith(card.last4)) {
+    throw new Error('Citi returned an unexpected card number. Refresh and try again.');
+  }
 
   try {
     refreshE2ESessionFromHeaders(response, session);
@@ -505,5 +509,21 @@ export async function fetchVirtualCardDetails(
     e2eSession = null;
   }
 
-  return details;
+  return { data, session, cardNumber: formatCardNumber(digits) };
+}
+
+export async function fetchVirtualCardNumber(card: CardIdentity, signal: AbortSignal) {
+  const { cardNumber } = await requestDetails(card, signal);
+  return cardNumber;
+}
+
+export async function fetchVirtualCardDetails(card: CardIdentity): Promise<VirtualCardDetails> {
+  const { data, session, cardNumber } = await requestDetails(card);
+  if (!data.cvvNumber) throw new Error('Citi did not return a CVV.');
+  return {
+    id: data.uuid,
+    cardNumber,
+    cvv: decryptE2EValue(data.cvvNumber, session),
+    expiry: formatDetailsExpiry(data.cardExpiryDate),
+  };
 }

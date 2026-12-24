@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
 import type { Component } from 'solid-js';
 
+import { NumberReview } from '@/components/NumberReview';
 import { Button } from '@/components/ui/button';
 import type { SafeVirtualCard } from '@/citiVanApi';
 import { useVirtualCards } from '@/hooks/useVirtualCards';
@@ -44,6 +45,9 @@ function getCardSearchText(card: SafeVirtualCard) {
 const App: Component = () => {
   let launcherButton!: HTMLButtonElement;
   let dialog!: HTMLDialogElement;
+  let confirmBatch!: HTMLDialogElement;
+  const [selected, setSelected] = createSignal(new Set<string>());
+  const [review, setReview] = createSignal<SafeVirtualCard[]>([]);
   const launcher = useDraggable('citi-virtual-card-helper-position-v2', { x: 16, y: 16 }, () => ({
     left: 8, top: 8, right: window.innerWidth - launcherButton.offsetWidth - 8,
     bottom: window.innerHeight - launcherButton.offsetHeight - 8,
@@ -58,7 +62,7 @@ const App: Component = () => {
   const {
     snapshot, isCached, busy, isLoading, error, refreshStatus, deactivatingCardId,
     loadingDetailsCardId, cardDetailsById, closeDashboard, restoreCache,
-    refresh, handleDeactivateCard, handleFetchCardDetails,
+    batchResult, deactivateCards, canStopBatch, stopBatch, refresh, handleDeactivateCard, handleFetchCardDetails,
   } = useVirtualCards();
   const cards = createMemo(() => snapshot()?.cards ?? []);
   const [parentFilter, setParentFilter] = createSignal('ALL');
@@ -115,6 +119,22 @@ const App: Component = () => {
       );
   });
 
+  const activeCards = createMemo(() => filteredCards().filter(card => card.status === 'ACTIVATED'));
+  const checkedCards = createMemo(() => activeCards().filter(card => selected().has(card.id)));
+
+  // Discard hidden selections so clearing a filter cannot silently reselect cards.
+  createEffect(() => {
+    const visible = checkedCards();
+    if (visible.length !== selected().size) setSelected(new Set(visible.map(card => card.id)));
+  });
+
+  function toggleCard(id: string, checked: boolean) {
+    const next = new Set(selected());
+    if (checked) next.add(id);
+    else next.delete(id);
+    setSelected(next);
+  }
+
   const cacheStatus = createMemo(() => {
     const current = snapshot();
     if (!current) return 'No cached cards yet.';
@@ -157,6 +177,7 @@ const App: Component = () => {
         style={{ transform: panel.transform() }}
         onClose={() => {
           setIsDashboardOpen(false);
+          setSelected(new Set<string>());
           closeDashboard();
         }}
         onClick={(event) => {
@@ -223,11 +244,60 @@ const App: Component = () => {
                 <option value="oldest">Oldest first</option>
               </select>
             </label>
-            <Button class="col-span-2 md:col-span-1" disabled={busy()} onClick={refresh}>
+            <Button class="col-span-2 md:col-span-1" disabled={busy()} onClick={() => { setSelected(new Set<string>()); void refresh(); }}>
               {isLoading() ? 'Refreshing…' : 'Refresh'}
             </Button>
           </div>
 
+          <Show when={cards().length}>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <label class="flex items-center gap-2 font-medium">
+                <input type="checkbox" class="size-4 accent-primary"
+                  disabled={busy() || !activeCards().length}
+                  checked={!!activeCards().length && checkedCards().length === activeCards().length}
+                  ref={input => createEffect(() => { input.indeterminate = checkedCards().length > 0 && checkedCards().length < activeCards().length; })}
+                  onChange={event => setSelected(new Set(event.currentTarget.checked ? activeCards().map(card => card.id) : []))} />
+                Select all active ({activeCards().length})
+              </label>
+              <div class="flex flex-wrap gap-2">
+                <NumberReview cards={filteredCards()} disabled={busy()} />
+                <Button size="sm" variant="outline" class="text-destructive hover:text-destructive"
+                  disabled={busy() || !checkedCards().length}
+                  onClick={() => { setReview(checkedCards()); confirmBatch.showModal(); }}>
+                  Deactivate selected ({checkedCards().length})
+                </Button>
+              </div>
+            </div>
+          </Show>
+          <dialog ref={confirmBatch} aria-labelledby="batch-title" onClose={() => setReview([])}
+            class="fixed inset-0 m-auto max-h-[90dvh] w-[min(500px,94vw)] flex-col gap-3 rounded-xl border bg-background p-4 text-foreground shadow-2xl backdrop:bg-black/50 open:flex">
+            <h2 id="batch-title" class="font-semibold">Deactivate {review().length} selected {review().length === 1 ? 'card' : 'cards'}?</h2>
+            <p class="text-sm">This cannot be undone. Check each card before confirming. The batch stops if Citi cannot confirm a deactivation.</p>
+            <ul class="min-h-0 space-y-2 overflow-auto overscroll-contain text-sm">
+              <For each={review()}>{card => (
+                <li class="wrap-anywhere rounded-md bg-muted p-2">
+                  <strong>{card.nickname}</strong> · •••• {card.last4}
+                  <p class="text-xs text-muted-foreground">{card.parentCardName} · Created {formatDate(card.createdAtMs)}</p>
+                </li>
+              )}</For>
+            </ul>
+            <div class="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => confirmBatch.close()}>Cancel</Button>
+              <Button class="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                onClick={() => {
+                  const targets = review();
+                  confirmBatch.close();
+                  setSelected(new Set<string>());
+                  void deactivateCards(targets);
+                }}>Confirm deactivation ({review().length})</Button>
+            </div>
+          </dialog>
+          <Show when={canStopBatch()}>
+            <Button size="sm" variant="outline" onClick={stopBatch}>Stop after current card</Button>
+          </Show>
+          <Show when={batchResult()}>
+            <p role="status" class="rounded-md bg-muted p-2 text-sm">{batchResult()}</p>
+          </Show>
           <Show when={refreshStatus()}>
             <p role="status" class="text-xs text-muted-foreground">{refreshStatus()}</p>
           </Show>
@@ -249,6 +319,12 @@ const App: Component = () => {
                 return (
                   <article class="flex flex-col gap-3 rounded-md bg-muted p-3 lg:flex-row lg:items-center lg:justify-between">
                     <div class="flex min-w-0 flex-1 gap-3">
+                      <Show when={card.status === 'ACTIVATED'}>
+                        <input type="checkbox" class="mt-1 size-4 shrink-0 accent-primary"
+                          aria-label={`Select ${card.nickname} ending in ${card.last4}`}
+                          checked={selected().has(card.id)} disabled={busy()}
+                          onChange={event => toggleCard(card.id, event.currentTarget.checked)} />
+                      </Show>
                       <Show when={card.parentCardArtUrl}>
                         {(url) => <img class="h-[38px] w-[60px] shrink-0 rounded-sm object-cover" src={url()} alt="" />}
                       </Show>

@@ -29,15 +29,27 @@ It is built with Solid, Vite, Tailwind v4, vite-plugin-monkey, and local shadcn-
 - Refresh progress/status updates while fetching pages
 - Shadow DOM style isolation to avoid Citi page CSS conflicts
 
+## Batch deactivation
+
+Refresh the list and check the active cards you want to deactivate. **Select all active** includes only cards matching the current filters. Filtering out a card removes it from the selection.
+
+Choose **Deactivate selected** and review the names, parent cards, creation dates, and last four digits. Confirmation is irreversible. The helper sends one request at a time and stops if Citi cannot confirm a change. **Stop after current card** or closing the dashboard prevents further requests once the current card finishes. Check the summary and refresh before retrying an uncertain result.
+
+## Review and export numbers
+
+Choose **All**, clear the search, and select **All parent cards** to review the entire list. **Review numbers** uses the current filters, independently of the deactivation checkboxes. Choose **Reveal all numbers** to request each number from Citi. Citi may require verification or withhold some numbers.
+
+**Export CSV** downloads the revealed numbers, nicknames, parent card names, and statuses after confirmation. The count on the button excludes unavailable numbers. Numbers use spaces between digit groups to preserve precision in spreadsheets. The file is **unencrypted** and contains no CVVs. Keep it private and remove it when finished. Closing the review clears its numbers from the helper, but does not remove downloaded files.
+
 ## Security and privacy
 
 This userscript runs on a logged-in banking page. Treat it carefully.
 
 The dashboard intentionally:
 
-- does **not** persist full virtual card numbers
+- keeps full numbers out of browser storage and saves them only on explicit CSV export
 - does **not** persist CVVs
-- masks card numbers and CVVs until you choose **Show number/CVV**
+- masks card numbers and CVVs until you choose **Show number/CVV** or explicitly reveal numbers in the review
 - clears revealed details when you close the dashboard and caches masked card records in IndexedDB
 - stores only UI positions in `localStorage`
 

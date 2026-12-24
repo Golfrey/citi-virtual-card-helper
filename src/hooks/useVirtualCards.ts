@@ -22,6 +22,8 @@ export function useVirtualCards() {
   const [loadingDetailsCardId, setLoadingDetailsCardId] = createSignal<string | null>(null);
   const [cardDetailsById, setCardDetailsById] = createSignal(new Map<string, VirtualCardDetails>());
   const busy = () => isLoading() || !!deactivatingCardId() || !!loadingDetailsCardId();
+  const [batchResult, setBatchResult] = createSignal('');
+  const [canStopBatch, setCanStopBatch] = createSignal(false);
   let detailSession = 0;
   let cacheReadStarted = false;
 
@@ -57,7 +59,7 @@ export function useVirtualCards() {
     }
   }
 
-  async function loadCards(confirmedId?: string) {
+  async function loadCards(confirmed?: Set<string>) {
     clearDetails();
     setIsLoading(true);
     setError(null);
@@ -66,40 +68,67 @@ export function useVirtualCards() {
       const result = await fetchAllVirtualCards(({ cardsFetched, pagesFetched }) => {
         setRefreshStatus(`Fetched ${cardsFetched} cards from ${pagesFetched} API call${pagesFetched === 1 ? '' : 's'}…`);
       });
-      if (confirmedId && result.cards.some(card => card.id === confirmedId && card.status === 'ACTIVATED')) {
+      if (confirmed && result.cards.some(card => confirmed.has(card.id) && card.status === 'ACTIVATED')) {
         throw new Error('Citi still lists the deactivated card as active. Refresh again later.');
       }
       await publish({ ...result, savedAt: Date.now() });
       setRefreshStatus(`Updated ${result.cards.length} card${result.cards.length === 1 ? '' : 's'}.`);
     } catch (cause) {
-      setRefreshStatus(confirmedId ? 'Card deactivated. List refresh failed.' : 'Refresh failed.');
+      setRefreshStatus(confirmed ? 'Card deactivated. List refresh failed.' : 'Refresh failed.');
       setError(cause instanceof Error ? cause.message : 'Unable to load cards');
     } finally {
       setIsLoading(false);
     }
   }
 
-  async function handleDeactivateCard(card: SafeVirtualCard) {
-    const current = snapshot();
-    if (!current || busy() || card.status !== 'ACTIVATED') return;
-    if (!window.confirm(`Deactivate virtual card ending in ${card.last4}? This cannot be undone.`)) return;
+  function handleDeactivateCard(card: SafeVirtualCard) {
+    if (window.confirm(`Deactivate virtual card ending in ${card.last4}? This cannot be undone.`)) {
+      return deactivateCards([card]);
+    }
+  }
 
-    setDeactivatingCardId(card.id);
+  async function deactivateCards(targets: SafeVirtualCard[]) {
+    const current = snapshot();
+    if (!current || busy() || !targets.length) return;
+    const active = new Set(current.cards.filter(card => card.status === 'ACTIVATED'));
+    if (targets.some(card => !active.has(card))) return;
+
+    clearDetails();
+    setCanStopBatch(targets.length > 1);
+    setBatchResult('');
     setError(null);
-    setRefreshStatus(`Deactivating card ending in ${card.last4}…`);
+    const confirmed = new Set<string>();
+    let failure = '';
     try {
-      await deactivateVirtualCard(card);
-      // Preserve the confirmed change even if the follow-up list request fails.
-      clearDetails();
-      await publish({
-        ...current,
-        cards: current.cards.map(item => item.id === card.id ? { ...item, status: 'DEACTIVATED' } : item),
-      });
-      await loadCards(card.id);
-    } catch (cause) {
-      setRefreshStatus('Deactivation not confirmed.');
-      setError(cause instanceof Error ? cause.message : 'Unable to deactivate card');
+      for (const card of targets) {
+        if (confirmed.size && !canStopBatch()) break;
+        if (confirmed.size + 1 === targets.length) setCanStopBatch(false);
+        setDeactivatingCardId(card.id);
+        setRefreshStatus(`Deactivating ${confirmed.size + 1} of ${targets.length} · ending in ${card.last4}…`);
+        try {
+          await deactivateVirtualCard(card);
+        } catch (cause) {
+          failure = `Ending in ${card.last4} — ${cause instanceof Error ? cause.message : 'Unable to confirm deactivation.'}`;
+          break;
+        }
+        confirmed.add(card.id);
+        // Save each confirmed change before issuing the next irreversible request.
+        await publish({
+          ...current,
+          cards: current.cards.map(item => confirmed.has(item.id) ? { ...item, status: 'DEACTIVATED' } : item),
+        });
+      }
+      setCanStopBatch(false);
+      if (confirmed.size) await loadCards(confirmed);
+      else setRefreshStatus('');
+      if (targets.length > 1) {
+        const skipped = targets.length - confirmed.size - (failure ? 1 : 0);
+        setBatchResult(`${confirmed.size} of ${targets.length} deactivated. ${skipped} skipped. ${failure}`);
+      } else if (failure) {
+        setError(failure);
+      }
     } finally {
+      setCanStopBatch(false);
       setDeactivatingCardId(null);
     }
   }
@@ -125,6 +154,7 @@ export function useVirtualCards() {
   }
 
   function closeDashboard() {
+    setCanStopBatch(false);
     clearDetails();
     if (!isLoading() && !deactivatingCardId()) setRefreshStatus('');
   }
@@ -132,6 +162,8 @@ export function useVirtualCards() {
   return {
     snapshot, isCached, busy, isLoading, error, refreshStatus, deactivatingCardId,
     loadingDetailsCardId, cardDetailsById, closeDashboard, restoreCache,
-    refresh: () => loadCards(), handleDeactivateCard, handleFetchCardDetails,
+    batchResult, deactivateCards, canStopBatch, stopBatch: () => setCanStopBatch(false),
+    refresh: () => { setBatchResult(''); return loadCards(); },
+    handleDeactivateCard, handleFetchCardDetails,
   };
 }

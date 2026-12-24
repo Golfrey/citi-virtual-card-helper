@@ -34,7 +34,7 @@ async function dashboard(t, responses, script = { path: 'dist/citi-virtual-card-
     const response = responses.shift();
     return response ? route.fulfill({ json: response }) : route.fulfill({ status: 503 });
   });
-  await page.goto('https://example.test/');
+  await page.goto('https://online.citi.com/US/ag/dashboard/summary');
   async function open() {
     await page.addScriptTag(script);
     await page.getByLabel('Open Citi Virtual Card Helper').click();
@@ -294,4 +294,60 @@ test('stopping a batch permits only the request already in flight', async t => {
   finish();
   await page.getByText(/1 of 3 deactivated. 2 skipped/).waitFor();
   assert.deepEqual(sent, ['A']);
+});
+
+for (const fallback of [false, true]) {
+  test(`in-page sign-in, logout and re-entry without reloading (${fallback ? 'polling' : 'Navigation API'})`, async t => {
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    page.setDefaultTimeout(3000);
+    const unexpected = [];
+    await page.route('**/*', route => {
+      if (!route.request().isNavigationRequest()) unexpected.push(route.request().url());
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>Sign in</body>' });
+    });
+    await page.goto('https://online.citi.com/US/login');
+    if (fallback) await page.evaluate(() => Object.defineProperty(window, 'navigation', { value: undefined }));
+    await page.addScriptTag({ path: 'dist/citi-virtual-card-helper.user.js' });
+    const host = page.locator('#citi-virtual-card-helper-root');
+    const launcher = page.getByLabel('Open Citi Virtual Card Helper');
+    assert.equal(await host.count(), 0);
+    await page.evaluate(() => history.pushState({}, '', '/US/ag/dashboard/summary?from=login'));
+    await launcher.click();
+    await page.getByRole('searchbox').fill('old session');
+    await page.evaluate(() => history.replaceState({}, '', '/US/ag/dashboard/summary/#cards'));
+    assert.equal(await host.count(), 1);
+    assert.equal(await page.getByRole('searchbox').inputValue(), 'old session');
+    await page.evaluate(() => history.replaceState({}, '', '/US/logout'));
+    await host.waitFor({ state: 'detached' });
+    await page.evaluate(() => history.pushState({}, '', '/US/ag/dashboard/summary'));
+    await launcher.click();
+    assert.equal(await page.getByRole('searchbox').inputValue(), '');
+    await page.goBack();
+    await host.waitFor({ state: 'detached' });
+    await page.goForward();
+    await launcher.waitFor();
+    assert.equal(await host.count(), 1);
+    assert.deepEqual(unexpected, []);
+  });
+}
+
+test('repcard root and subpages share one launcher with the summary page', async t => {
+  const { page, requests } = await dashboard(t, []);
+  const host = page.locator('#citi-virtual-card-helper-root');
+  await page.keyboard.press('Escape');
+  for (const path of ['/US/nga/repcard/', '/US/nga/repcard/step/2?test=1#details', '/US/nga/repcard']) {
+    await page.evaluate(url => history.pushState({}, '', url), path);
+    await page.getByLabel('Open Citi Virtual Card Helper').click();
+    assert.equal(await host.count(), 1);
+    await page.keyboard.press('Escape');
+  }
+  await page.evaluate(() => history.replaceState({}, '', '/US/nga/repcard-other/'));
+  await host.waitFor({ state: 'detached' });
+  await page.evaluate(() => history.replaceState({}, '', '/US/nga/repcard/start'));
+  await page.reload();
+  await page.addScriptTag({ path: 'dist/citi-virtual-card-helper.user.js' });
+  await page.getByLabel('Open Citi Virtual Card Helper').click();
+  assert.equal(await host.count(), 1);
+  assert.equal(requests.length, 0);
 });

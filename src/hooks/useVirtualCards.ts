@@ -1,5 +1,6 @@
-import { createSignal } from 'solid-js';
+import { createSignal, onCleanup } from 'solid-js';
 import {
+  clearCardSession,
   deactivateVirtualCard,
   fetchAllVirtualCards,
   fetchVirtualCardDetails,
@@ -26,6 +27,13 @@ export function useVirtualCards() {
   const [canStopBatch, setCanStopBatch] = createSignal(false);
   let detailSession = 0;
   let cacheReadStarted = false;
+  const lifetime = new AbortController();
+
+  onCleanup(() => {
+    closeDashboard();
+    lifetime.abort();
+    clearCardSession();
+  });
 
   function clearDetails() {
     detailSession++;
@@ -67,7 +75,8 @@ export function useVirtualCards() {
     try {
       const result = await fetchAllVirtualCards(({ cardsFetched, pagesFetched }) => {
         setRefreshStatus(`Fetched ${cardsFetched} cards from ${pagesFetched} API call${pagesFetched === 1 ? '' : 's'}…`);
-      });
+      }, lifetime.signal);
+      if (lifetime.signal.aborted) return;
       if (confirmed && result.cards.some(card => confirmed.has(card.id) && card.status === 'ACTIVATED')) {
         throw new Error('Citi still lists the deactivated card as active. Refresh again later.');
       }
@@ -119,7 +128,7 @@ export function useVirtualCards() {
         });
       }
       setCanStopBatch(false);
-      if (confirmed.size) await loadCards(confirmed);
+      if (confirmed.size && !lifetime.signal.aborted) await loadCards(confirmed);
       else setRefreshStatus('');
       if (targets.length > 1) {
         const skipped = targets.length - confirmed.size - (failure ? 1 : 0);
@@ -140,7 +149,7 @@ export function useVirtualCards() {
     setError(null);
     setRefreshStatus(`Fetching details for card ending in ${card.last4}…`);
     try {
-      const details = await fetchVirtualCardDetails(card);
+      const details = await fetchVirtualCardDetails(card, lifetime.signal);
       if (session !== detailSession) return;
       setCardDetailsById(current => new Map(current).set(card.id, details));
       setRefreshStatus(`Fetched details for card ending in ${card.last4}.`);

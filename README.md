@@ -2,10 +2,11 @@
 
 A Tampermonkey/Violentmonkey userscript that adds a draggable virtual-card dashboard to the Citi account summary page.
 
-The helper runs on:
+The userscript loads on top-level pages under `https://online.citi.com/*` so it can detect navigation after sign-in without a reload. The launcher supports both routes below, including URLs with a trailing slash, query, or fragment. Leaving these routes removes the dashboard, clears revealed details and stops queued deactivations. A request already sent to Citi can still complete.
 
 ```text
 https://online.citi.com/US/ag/dashboard/summary
+https://online.citi.com/US/nga/repcard/*
 ```
 
 It is built with Solid, Vite, Tailwind v4, vite-plugin-monkey, and local shadcn-style UI components mounted inside a Shadow DOM.

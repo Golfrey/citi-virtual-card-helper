@@ -304,12 +304,17 @@ function hasValidE2ESession() {
   return Boolean(e2eSession?.eventId && e2eSession.expiry > getCentralTime());
 }
 
-async function getE2ESession() {
+export function clearCardSession() {
+  e2eSession = null;
+}
+
+async function getE2ESession(signal?: AbortSignal) {
   if (e2eSession && hasValidE2ESession()) {
     return e2eSession;
   }
 
   const keyResponse = await fetch(E2E_KEY_PATH, {
+    signal,
     credentials: 'include',
     headers: getCitiHeaders(),
     method: 'GET',
@@ -330,6 +335,7 @@ async function getE2ESession() {
   const encryptedPayload = getEncryptedKeyPayload(publicKeyResponse, session);
 
   const exchangeResponse = await fetch(E2E_KEY_PATH, {
+    signal,
     body: JSON.stringify({
       algorithm: 'AES',
       encKeyCheckDigit: generateCheckDigit(session.encryptionKey, session.iv),
@@ -349,6 +355,7 @@ async function getE2ESession() {
   if (!session.eventId) {
     throw new Error('Citi did not establish a card detail session.');
   }
+  signal?.throwIfAborted();
   e2eSession = session;
   return session;
 }
@@ -384,6 +391,7 @@ function toSafeVirtualCard(card: CitiVirtualCard): SafeVirtualCard {
 
 export async function fetchAllVirtualCards(
   onProgress?: (progress: FetchVirtualCardsProgress) => void,
+  signal?: AbortSignal,
 ): Promise<FetchVirtualCardsResult> {
   const headers = getCitiHeaders();
   const cards: SafeVirtualCard[] = [];
@@ -396,6 +404,7 @@ export async function fetchAllVirtualCards(
     pagesFetched += 1;
 
     const response = await fetch(nextUrl, {
+      signal,
       credentials: 'include',
       headers,
       method: 'GET',
@@ -462,7 +471,7 @@ type CardIdentity = Pick<SafeVirtualCard, 'id' | 'parentCardId' | 'last4'>;
 export class CardNumberUnavailable extends Error {}
 
 async function requestDetails(card: CardIdentity, signal?: AbortSignal) {
-  const session = await getE2ESession();
+  const session = await getE2ESession(signal);
   const encryptedKey = encryptE2EValue('testvan', session);
   const response = await fetch(DETAILS_PATH, {
     signal,
@@ -517,8 +526,8 @@ export async function fetchVirtualCardNumber(card: CardIdentity, signal: AbortSi
   return cardNumber;
 }
 
-export async function fetchVirtualCardDetails(card: CardIdentity): Promise<VirtualCardDetails> {
-  const { data, session, cardNumber } = await requestDetails(card);
+export async function fetchVirtualCardDetails(card: CardIdentity, signal?: AbortSignal): Promise<VirtualCardDetails> {
+  const { data, session, cardNumber } = await requestDetails(card, signal);
   if (!data.cvvNumber) throw new Error('Citi did not return a CVV.');
   return {
     id: data.uuid,

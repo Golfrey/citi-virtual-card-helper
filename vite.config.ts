@@ -20,7 +20,9 @@ export default defineConfig({
         name: 'Citi Virtual Card Helper',
         icon: 'https://vitejs.dev/logo.svg',
         namespace: 'https://github.com/Golfrey/citi-virtual-card-helper',
-        match: ['https://online.citi.com/US/ag/dashboard/summary'],
+        match: ['https://online.citi.com/*'],
+        noframes: true,
+        'run-at': 'document-end',
         downloadURL:
           'https://github.com/Golfrey/citi-virtual-card-helper/releases/latest/download/citi-virtual-card-helper.user.js',
         updateURL:
